@@ -438,6 +438,8 @@ def test_pipeline_end_to_end(rf00005_fasta, tmp_path):
     assert svgs, "no r2r SVG written"
     for svg in svgs:
         assert svg.stat().st_size > 1000
+        # stats caption under the title (captions default on)
+        assert svg.read_text().count('id="graphclust2-caption"') == 1
 
     # relatedness network: readable GraphML with RNA + cluster nodes, and
     # the r2r diagrams are linked in as a node attribute
@@ -464,6 +466,8 @@ def test_pipeline_end_to_end(rf00005_fasta, tmp_path):
     assert sheet.count('id="graphclust2-legend"') == 1
     for svg in svgs:
         assert f'id="{svg.stem}"' in sheet  # every structure embedded
+        # captions ride along inside each embedded structure, namespaced
+        assert f'id="{svg.stem}-graphclust2-caption"' in sheet
     ET.fromstring(sheet)
 
 
@@ -482,6 +486,9 @@ def test_pipeline_resume(rf00005_fasta, tmp_path):
     assert second.final_collection.n_clusters == first.final_collection.n_clusters
     # r2r resumed too: diagrams still present, none lost
     assert len(list((out / "r2r").glob("cluster_*.svg"))) == n_svgs
+    # captions are idempotent: re-running the stage leaves exactly one each
+    for svg in (out / "r2r").glob("cluster_*.svg"):
+        assert svg.read_text().count('id="graphclust2-caption"') == 1
     # network stage resumed from its marker: same graph counts
     assert second.network is not None
     assert second.network.graphml.exists()

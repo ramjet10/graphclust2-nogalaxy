@@ -73,6 +73,10 @@ Options:
   --summary / --no-summary
                           One-page A4 sheet combining all cluster diagrams
                           with a single shared legend (default: on)
+  --captions / --no-captions
+                          Stats caption under each cluster title: members,
+                          models, cmsearch evidence, member MFE, conserved /
+                          covariation columns (default: on)
   --jobs N                Intra-stage parallelism per candidate cluster:
                           LocARNA subtree alignments, cmcalibrate CPUs,
                           RNAshapes calls, RNAfold threads (default: 1)
@@ -255,6 +259,27 @@ individual diagrams, so the sheet explains them exactly. The result is a
 self-contained, pure-ASCII SVG: every structure is an inline `<g>` group with
 namespaced element ids (no duplicate ids, no external references), so it
 opens in any vector editor for further rearranging or printing.
+
+## Stats captions
+
+Default on (`--no-captions` to disable), the pipeline annotates every cluster
+diagram with a small caption block directly under its title, so each diagram
+says what the cluster is and how confident the displayed model is:
+
+* **members / models** — from `cluster.final.stats` (SEQS / MODELS);
+* **median cmsearch bitscore + worst evalue** — the model-to-member evidence
+  (the `#=GS … SCORE/EVALUE` lines of the consensus Stockholm file);
+* **mean member MFE per nt** — joined from the preprocessing fold output
+  (`GSPAN/data.fasta.fold`) by fragment key;
+* **% conserved / % covariation columns** — from the `#=GC conss` /
+  `#=GC cov_SS_cons` annotations of the consensus alignment.
+
+Everything is parsed from files already on disk — no extra tool runs. The
+caption is its own `<g id="graphclust2-caption">` group; the r2r structure
+(and the legend, when present) is wrapped in a `<g id="graphclust2-shift">`
+translate group below it and the canvas grows downward, so the structure
+markup stays byte-identical. The summary sheet inherits the captions through
+the embedded bodies.
 
 ## Development
 

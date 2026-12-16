@@ -71,8 +71,12 @@ def _esc(s: str) -> str:
 
 def _structure_body(svg_text: str) -> str:
     """The diagram's own content: everything between the ``<svg>`` root tag
-    and the closing tag — with any appended legend group cut off, so the sheet
-    shows bare structures and carries a single legend of its own."""
+    and the closing tag, minus the appended legend (the sheet carries a single
+    shared legend of its own).  The stats caption — inserted *below* the title
+    — stays in the body, so the sheet inherits it.  The caption stage wraps
+    the r2r content (structure + legend) in a shift group; cutting before the
+    legend can leave that group open, so any dangling ``<g>`` is closed here.
+    """
     root = re.search(r"<svg\b[^>]*>", svg_text, re.DOTALL)
     if root is None:
         raise ValueError("not an SVG document: no <svg> root")
@@ -81,7 +85,12 @@ def _structure_body(svg_text: str) -> str:
     end = svg_text.rindex("</svg>")
     if 0 <= legend_at < end:
         end = legend_at
-    return svg_text[start:end]
+    body = svg_text[start:end]
+    opens = len(re.findall(r"<g\b", body))
+    closes = len(re.findall(r"</g>", body))
+    if opens > closes:
+        body += "\n" + "</g>\n" * (opens - closes)
+    return body
 
 
 def _body_bbox(body: str) -> tuple[float, float, float, float]:

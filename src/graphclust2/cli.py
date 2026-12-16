@@ -66,6 +66,11 @@ def main() -> None:
               help="Combine all R2R cluster diagrams into one A4-portrait "
                    "sheet with a single shared legend "
                    "(OUTDIR/summary/summary.svg).")
+@click.option("--captions/--no-captions", "captions", default=True,
+              show_default=True,
+              help="Annotate each cluster diagram with a stats caption next "
+                   "to the title (members, models, cmsearch evidence, member "
+                   "MFE, conserved/covariation columns).")
 @click.option("--jobs", type=int, default=1, show_default=True, metavar="N",
               help="Intra-stage parallelism per candidate cluster: LocARNA "
                    "subtree alignments, cmcalibrate CPUs, RNAshapes calls "
@@ -98,6 +103,7 @@ def run(
     r2r_legend: bool,
     network: bool,
     summary: bool,
+    captions: bool,
     jobs: int,
     cluster_jobs: int,
     knn: int,
@@ -122,6 +128,7 @@ def run(
         r2r=r2r,
         network=network,
         summary=summary,
+        captions=captions,
         jobs=jobs,
         cluster_jobs=cluster_jobs,
         knn=knn,

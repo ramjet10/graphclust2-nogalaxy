@@ -777,4 +777,27 @@ resume tests (full suite **239 passing**). The 8 MqsRNA diagrams were
 combined into a preview sheet and checked visually via rsvg-convert before
 the release; the real sheet ships with the MqsRNA results directory.
 
+**Session-9 feature (per-cluster stats captions, v1.4.0):** each R2R diagram
+now carries a small caption block directly under its `cluster_N.cons` title
+(default on, `--captions/--no-captions`; `PipelineParams.captions`). New
+`stages/captions.py` parses everything from files already on disk — no extra
+tool runs: members/models from `cluster.final.stats` (SEQS/MODELS), median
+cmsearch bitscore + worst evalue from the consensus Stockholm's `#=GS …
+SCORE/EVALUE` lines, mean member MFE per nt joined from the preprocessing
+fold output by fragment key (Stockholm sanitises `#` to `_`, so
+`SEQ299_1_87_+` → `SEQ299#1#87#+`), and % conserved / % covariation columns
+from the `#=GC conss` / `#=GC cov_SS_cons` annotations. The caption lives in
+its own `<g id="graphclust2-caption">` group; everything r2r drew (structure
++ the legend when present) is wrapped in a `<g id="graphclust2-shift">`
+translate group below it and the canvas grows downward (sideways only if the
+caption is wider), so the structure markup stays byte-identical and the
+legend keeps its gap to the structure. Idempotent (same numbers → no-op;
+changed numbers replace in place). The summary sheet inherits the captions
+through the embedded bodies (ids namespaced per structure like the rest of
+the body); `_structure_body` closes the shift group's dangling `<g>` left by
+the legend cut. 16 unit tests in `tests/test_captions.py` + caption
+assertions in the pipeline end-to-end/resume tests (full suite **255
+passing**). The 8 MqsRNA diagrams were captioned and the summary sheet
+rebuilt through the resume path and checked visually. Released as v1.4.0.
+
 

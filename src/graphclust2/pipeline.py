@@ -76,6 +76,7 @@ from .stages.preprocess import PreprocessParams, PreprocessResult, run_preproces
 from .stages.r2r import R2RClusterSpec, R2RParams, R2RStageResult, run_r2r_stage
 from .stages.rnafold import RNAfoldParams, run_rnafold
 from .stages.summary import run_summary_stage
+from .stages.captions import run_caption_stage
 from .utils import ensure_dir, log
 
 __all__ = [
@@ -114,6 +115,7 @@ class PipelineParams:
     r2r: bool = True  # produce per-final-cluster r2r consensus diagrams
     network: bool = True  # produce the RNA/cluster relatedness network
     summary: bool = True  # one-page A4 sheet combining all cluster diagrams
+    captions: bool = True  # stats captions next to each cluster title
     jobs: int = 1  # intra-stage parallelism: LocARNA subtree alignments,
                    # cmcalibrate cpu count, RNAshapes calls (rnashapes
                    # flavor), RNAfold threads, r2r is NOT covered here
@@ -400,6 +402,20 @@ def run_pipeline(
                         "CM — no diagrams written")
     elif params.r2r:
         log.info("r2r: no final clusters — skipping diagrams")
+
+    # ---- stage 6b: per-cluster stats captions (next to each title) --------
+    if params.captions and result.r2r is not None:
+        stats_file = (final_coll.results_dir / "cluster.final.stats"
+                      if final_coll is not None else None)
+        if stats_file is not None and stats_file.exists():
+            run_caption_stage(
+                result.r2r.results, stats_file,
+                outdir / "GSPAN" / "data.fasta.fold",
+                results_dir=final_coll.results_dir,
+            )
+        else:
+            log.info("captions: no %s — skipping stats captions",
+                     "cluster.final.stats")
 
     # ---- stage 7: relatedness network (final clusters) --------------------
     if params.network:

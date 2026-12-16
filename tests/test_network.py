@@ -140,6 +140,62 @@ def test_build_network_nodes_and_membership_edges(tmp_path):
     assert summaries["1"]["source_candidate"] == "1.1"
 
 
+def test_build_network_resolves_hit_coordinate_keys(tmp_path):
+    """Regression: partition rows are keyed with cmsearch HIT coordinates
+    (``SEQ<idx>#<hit_start>#<hit_end>#<strand>``), not the fragment window
+    coordinates — the fragment attributes must still be attached."""
+    coll = _make_collect(
+        tmp_path,
+        [
+            # window fragment is SEQ10#1#100#+; the hit starts at 26
+            _line("SEQ10#26#69#+", "35.9", "1.73", "1"),
+        ],
+    )
+    frags = [
+        Fragment(
+            frag_id="1", key="SEQ10#1#100#+", seq_idx=10, seq_id="SEQ10",
+            header="h1", start=1, end=100, seq="ACGU" * 25,
+        ),
+    ]
+    graph, counts, _ = build_network(coll, frags)
+
+    node = graph.nodes[_node_id_for_key("SEQ10#26#69#+")]
+    assert node["node_type"] == "rna"
+    # full fragment attributes, not a minimal node
+    assert node["orig_id"] == "SEQ10"
+    assert node["start"] == 1 and node["end"] == 100
+    assert node["seq_len"] == 100
+    assert counts["rna_nodes"] == 1
+
+
+def test_build_network_overlapping_windows_pick_containing(tmp_path):
+    """One source sequence with two overlapping windows: the partition key
+    resolves to the window whose coordinates overlap the hit most."""
+    coll = _make_collect(
+        tmp_path,
+        [
+            _line("SEQ10#110#140#+", "30.0", "1.1", "1"),  # inside 2nd window
+            _line("SEQ10#10#40#+", "28.0", "1.1", "1"),    # inside 1st window
+        ],
+    )
+    frags = [
+        Fragment(
+            frag_id="1", key="SEQ10#1#100#+", seq_idx=10, seq_id="SEQ10",
+            header="h1", start=1, end=100, seq="ACGU" * 25,
+        ),
+        Fragment(
+            frag_id="2", key="SEQ10#50#150#+", seq_idx=10, seq_id="SEQ10",
+            header="h2", start=50, end=150, seq="ACGU" * 25,
+        ),
+    ]
+    graph, _, _ = build_network(coll, frags)
+
+    n1 = graph.nodes[_node_id_for_key("SEQ10#110#140#+")]
+    n2 = graph.nodes[_node_id_for_key("SEQ10#10#40#+")]
+    assert (n1["start"], n1["end"]) == (50, 150)   # second window
+    assert (n2["start"], n2["end"]) == (1, 100)    # first window
+
+
 def test_build_network_source_candidate_dominance_and_ties(tmp_path):
     coll = _make_collect(
         tmp_path,

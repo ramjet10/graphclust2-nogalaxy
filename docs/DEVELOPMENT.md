@@ -695,4 +695,16 @@ CPUs`, 16c/32t example, cmsearch RAM note), relatedness-network section with
 Cytoscape import/styling recipe, output layout + resume markers + options
 updated; `networkx>=3.0` added to pixi.toml/pyproject.toml.
 
+**Session-6 follow-up fix (network fragment lookup):** the first real run
+(MqsRNA, 1604 seqs, 3 rounds) exposed that partition rows are keyed with the
+*cmsearch hit* coordinates (`SEQ<idx>#<hit_start>#<hit_end>#<strand>`, built
+from the tblout START/STOP fields by the reference collect logic) while the
+fragment table is keyed with the *window* coordinates — 528/1602 RNA nodes
+degraded to minimal nodes. Fix: `_resolve_fragment()` in network.py matches
+by `SEQ<idx>` prefix + greatest coordinate overlap with the hit span
+(deterministic tie-break; needed because one source sequence can have several
+overlapping windows, e.g. SEQ625 with 3). 2 regression tests; network
+regenerated for the MqsRNA run (all 1602 nodes carry orig_id/location now).
+223 tests passing.
+
 

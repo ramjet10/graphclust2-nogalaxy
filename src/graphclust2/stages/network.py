@@ -10,10 +10,14 @@ Graph contents
 --------------
 
 * **RNA nodes** — one per clustered *fragment* (the unit the pipeline
-  actually clusters, key ``SEQ<idx>#<start>#<end>#<strand>``), carrying the
-  source-sequence attributes from the preprocessing fragment table
-  (``orig_id``, ``orig_header``, ``start``, ``end``, ``strand``, ``seq_len``)
-  so Cytoscape can group/label fragments by their original sequence.
+  actually clusters), carrying the source-sequence attributes from the
+  preprocessing fragment table (``orig_id``, ``orig_header``, ``start``,
+  ``end``, ``strand``, ``seq_len``) so Cytoscape can group/label fragments
+  by their original sequence.  Partition rows are keyed with the cmsearch
+  *hit* coordinates (``SEQ<idx>#<hit_start>#<hit_end>#<strand>``), while
+  the fragment table is keyed with the *window* coordinates; rows are
+  resolved to their fragment by ``SEQ<idx>`` prefix + greatest coordinate
+  overlap (one source sequence can have several overlapping windows).
 * **Cluster nodes** — one per final cluster index, carrying ``n_members``,
   the ``source_candidate`` (the ``R.I`` contributing the most partition hits,
   ties: lowest key — the same pick :func:`graphclust2.pipeline.build_r2r_specs`
@@ -96,6 +100,43 @@ def _to_float(s: str) -> float | None:
         return None
 
 
+def _resolve_fragment(
+    key: str,
+    exact: dict[str, Fragment],
+    by_prefix: dict[str, list[Fragment]],
+) -> Fragment | None:
+    """Find the preprocessing fragment a partition row refers to.
+
+    Partition rows are keyed with the *cmsearch hit* coordinates
+    (``SEQ<idx>#<hit_start>#<hit_end>#<strand>`` — the reference collect
+    logic builds them from the tblout START/STOP fields), while the fragment
+    table is keyed with the *window* coordinates.  The ``SEQ<idx>`` prefix
+    is shared by all windows of one source sequence, so resolve by prefix
+    and pick the window with the greatest coordinate overlap with the hit
+    span (ties: lowest start — deterministic).
+    """
+    frag = exact.get(key)
+    if frag is not None:
+        return frag
+    parts = key.split("#")
+    if len(parts) < 3:
+        return None
+    cands = by_prefix.get(parts[0])
+    if not cands:
+        return None
+    if len(cands) == 1:
+        return cands[0]
+    try:
+        h_start, h_end = int(parts[1]), int(parts[2])
+    except ValueError:
+        return cands[0]
+
+    def _overlap(f: Fragment) -> int:
+        return max(0, min(f.end, h_end) - max(f.start, h_start) + 1)
+
+    return min(cands, key=lambda f: (-_overlap(f), f.start))
+
+
 # ---------------------------------------------------------------------------
 # results
 # ---------------------------------------------------------------------------
@@ -144,6 +185,9 @@ def build_network(
     import networkx as nx
 
     frag_by_key = {f.key: f for f in fragments}
+    by_prefix: dict[str, list[Fragment]] = {}
+    for f in fragments:
+        by_prefix.setdefault(f.key.split("#", 1)[0], []).append(f)
     r2r_diagrams = r2r_diagrams or {}
 
     rows: list[list[str]] = []
@@ -175,7 +219,7 @@ def build_network(
         node = _node_id_for_key(key)
         if not graph.has_node(node):
             attrs: dict = {"node_type": "rna", "fragment_key": key}
-            frag = frag_by_key.get(key)
+            frag = _resolve_fragment(key, frag_by_key, by_prefix)
             if frag is not None:
                 parts = key.split("#")
                 attrs.update(

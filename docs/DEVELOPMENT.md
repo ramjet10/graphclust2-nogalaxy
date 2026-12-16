@@ -750,5 +750,10 @@ own `<g id="graphclust2-legend">` below the diagram (canvas grown downward,
 and sideways if needed), one uniform font size throughout, and the whole
 block can be re-styled in a vector editor. Idempotent; non-SVG input raises
 `ValueError`. 6 unit + 1 integration tests added (full suite **230 passing**).
+The 8 MqsRNA cluster diagrams were regenerated through the resume path with
+`--r2r-legend` (cleared `.r2r.done` markers only): structure bytes identical
+to the pre-legend renders, legend appended below each (two narrow diagrams
+also widened to fit); all verified byte-for-byte plus visually via
+rsvg-convert previews. Released as v1.2.0.
 
 

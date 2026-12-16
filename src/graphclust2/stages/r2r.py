@@ -450,7 +450,7 @@ _COV_COLORS = ("#ffd8d8", "#c8d8fa", "#d7efc5")
 _COV_LABELS = ("no mutations observed", "compatible mutations", "covariation")
 _LEGEND_ID = "graphclust2-legend"
 _LINE_HEIGHT = 11.5
-_CHAR_WIDTH = 0.52  # rough Vera/DejaVu Sans advance width, in em
+_CHAR_WIDTH = 0.52  # rough Arial/Liberation Sans advance width, in em
 _LEGEND_MARGIN = 4.0
 _LEGEND_GAP = 10.0  # clear space between the structure and the legend
 

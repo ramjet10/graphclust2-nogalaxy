@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from graphclust2.stages.fonts import FONT_FAMILY
+from graphclust2.stages.fonts import FONT_FAMILY, LEGACY_FONT_FAMILIES
 from graphclust2.stages.r2r import R2RParams, build_legend
 from graphclust2.stages.summary import build_summary_svg, run_summary_stage
 
@@ -166,14 +166,15 @@ def test_stage_without_diagrams_is_noop(tmp_path):
 # ------------------------------------------------------------- font portability
 
 
-def test_summary_sheet_uses_portable_font(tmp_path):
-    # an r2r-style diagram still hardcoding Vera: chrome and embedded body
-    # must both name the portable family
+@pytest.mark.parametrize("legacy", LEGACY_FONT_FAMILIES)
+def test_summary_sheet_uses_portable_font(tmp_path, legacy):
+    # an r2r-style diagram still hardcoding a legacy family: chrome and
+    # embedded body must both name the portable stack
     p = tmp_path / "cluster_1.svg"
     p.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'
         '<text x="0" y="8" id="text1000"><tspan x="0" y="8" '
-        'font-family="Bitstream Vera Sans" font-size="12">'
+        f'font-family="{legacy}" font-size="12">'
         "cluster_1.cons</tspan></text>"
         '<path fill="#d90000" d="M 10 10 L 20,20L 20,30Z"/>'
         "</svg>"
@@ -181,6 +182,7 @@ def test_summary_sheet_uses_portable_font(tmp_path):
     out = build_summary_svg([("cluster_1", p)], tmp_path / "summary.svg",
                             title="demo run")
     text = out.read_text()
-    assert "Bitstream Vera Sans" not in text
+    for fam in LEGACY_FONT_FAMILIES:
+        assert f'font-family="{fam}"' not in text
     assert f'font-family="{FONT_FAMILY}"' in text
     ET.fromstring(text)

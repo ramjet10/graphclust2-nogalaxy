@@ -823,4 +823,22 @@ suite **260 passing**). The 8 MqsRNA diagrams and the summary sheet were
 regenerated through the resume path (zero Vera references left, 714 DejaVu
 references) and checked visually. Released as v1.5.0.
 
+**Session-11 fix (cross-platform font stack, v1.5.1):** v1.5.0's DejaVu Sans
+does not exist on Windows, so those SVGs still fell back there. No family is
+installed by default on both OSes, so `stages/fonts.py` now names a stack
+instead: `Arial, Liberation Sans, sans-serif` — Arial native on Windows/macOS
+(and on Linux carrying the MS core fonts, as on the dev machine), Liberation
+Sans its metric-compatible clone preinstalled on Linux distros and aliased by
+fontconfig's 30-metric-aliases, generic sans-serif as last resort. The stack
+also covers vector editors whose font resolvers match installed families
+exactly without consulting fontconfig (the same editor vendor's effectcraft
+issue #1677 documents that behaviour). `retarget_fonts()` maps both legacy
+families (Vera, DejaVu) onto the stack, idempotently. Geometry safety is
+unchanged: r2r positions glyphs at absolute coordinates, and the only
+multi-character runs are the pipeline's own labels (legend, captions, title);
+the regenerated diagrams and sheet were rendered and checked visually for
+clipping or overlap. Tests parametrised over both legacy families (full suite
+**264 passing**); the 8 MqsRNA diagrams and the sheet were regenerated through
+the resume path (714 stack references, zero legacy). Released as v1.5.1.
+
 

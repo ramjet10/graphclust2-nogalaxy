@@ -283,17 +283,21 @@ the embedded bodies.
 
 ## Portable fonts
 
-Every font the pipeline writes — sheet title, cluster captions, colour legends
-— and the r2r bodies embedded in the summary sheet name **DejaVu Sans**: the
-de-facto standard Linux sans (preinstalled on essentially every distribution)
-and the direct metric-compatible successor of the Bitstream Vera Sans that r2r
-itself draws into the structures, so the SVGs open with the intended font in
-Linux viewers and vector editors instead of falling back. Render comparisons
-show the swap is pixel-identical for every glyph used (structure letters,
-digits, `>=`, `%`); the only difference is a ~0.5 pt dash advance in large
-title text. r2r positions each glyph at absolute coordinates, so the family
-swap touches no geometry — only the `font-family` attribute (legacy Vera
-references are retargeted in place, idempotently).
+No single family is installed by default on *both* Windows and Linux (DejaVu
+is Linux-only, Arial/Segoe are Windows-only), so the pipeline names a stack:
+**`Arial, Liberation Sans, sans-serif`**. Arial is native on Windows and
+macOS (and on Linux systems carrying the Microsoft core fonts); Liberation
+Sans is its metric-compatible clone, preinstalled on essentially every Linux
+distribution and aliased by fontconfig (`Arial` -> Liberation Sans); the
+generic family is the last resort. The first two are metric-identical, so
+layout and the width estimates hold on every platform, and the stack also
+covers vector editors whose font resolvers match installed families exactly
+without consulting fontconfig. This replaces the Bitstream Vera Sans r2r
+hardcodes into the structures (and, for one release, DejaVu Sans), neither of
+which is installed on Windows — those SVGs fell back to an unintended font
+there. r2r positions each glyph at absolute coordinates, so the swap touches
+no geometry — only the `font-family` attribute (legacy references are
+retargeted in place, idempotently).
 
 ## Development
 

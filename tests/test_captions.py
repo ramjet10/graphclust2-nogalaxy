@@ -22,19 +22,20 @@ from graphclust2.stages.captions import (
     parse_final_stats,
     run_caption_stage,
 )
-from graphclust2.stages.fonts import FONT_FAMILY, LEGACY_FONT_FAMILY
+from graphclust2.stages.fonts import FONT_FAMILY, LEGACY_FONT_FAMILIES
 from graphclust2.stages.summary import build_summary_svg
 
 
 def _diagram_svg(w: float = 100.0, h: float = 80.0,
-                 name: str = "cluster_1.cons") -> str:
+                 name: str = "cluster_1.cons",
+                 family: str = LEGACY_FONT_FAMILIES[0]) -> str:
     """A minimal r2r-like diagram: root + font-size=12 title + one path."""
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" version="1.0" '
         f'width="{w}" height="{h}" id="svg2403" xml:space="preserve">\n'
         '<text x="0" y="8.616" id="text1000">\n'
         '  <tspan x="0" y="8.616" fill="#000000" '
-        'font-family="Bitstream Vera Sans" font-size="12" '
+        f'font-family="{family}" font-size="12" '
         f'id="tspan1001">{name}</tspan>\n'
         "</text>\n"
         f'<path fill="#d90000" d="M 10 40 L 20,40L 20,50L 10,50Z"/>\n'
@@ -241,14 +242,18 @@ def test_run_caption_stage_annotates_diagram(tmp_path):
     assert "100% conserved" in text
 
 
-def test_caption_stage_swaps_legacy_font_family(tmp_path):
-    # the fixture diagram carries r2r's hardcoded Vera family
+@pytest.mark.parametrize("legacy", LEGACY_FONT_FAMILIES)
+def test_caption_stage_swaps_legacy_font_family(tmp_path, legacy):
+    # the fixture diagram carries a legacy family (r2r's Vera, or the
+    # DejaVu an earlier pipeline release wrote)
     cf = _cluster_files(tmp_path)
-    assert LEGACY_FONT_FAMILY in cf.diagram.read_text()
+    cf.diagram.write_text(_diagram_svg(family=legacy))
+    assert legacy in cf.diagram.read_text()
     run_caption_stage(cf.results, cf.stats, cf.fold,
                       results_dir=cf.results_dir)
     text = cf.diagram.read_text()
-    assert LEGACY_FONT_FAMILY not in text
+    for fam in LEGACY_FONT_FAMILIES:
+        assert f'font-family="{fam}"' not in text
     assert f'font-family="{FONT_FAMILY}"' in text
     # ... and a second run changes nothing (idempotent)
     before = text

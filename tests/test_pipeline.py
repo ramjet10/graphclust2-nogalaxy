@@ -1,18 +1,22 @@
 """Tests for the end-to-end pipeline orchestrator and the CLI.
 
 Unit tier (no external binaries): gSpan group merging, the final-cluster →
-source-CM mapping for the r2r stage, and parameter validation.  Integration
-tier (requires the full toolchain: RNAfold, NSPDK, LocARNA, cmfinder,
-Infernal, r2r): a full pipeline run on the 16 RF00005 sequences of the
-CMFinder test-data alignment.
+source-CM mapping for the r2r stage, the parallel per-candidate refinement
+(``cluster_jobs``), and parameter validation.  Integration tier (requires the
+full toolchain: RNAfold, NSPDK, LocARNA, cmfinder, Infernal, r2r): a full
+pipeline run on the 16 RF00005 sequences of the CMFinder test-data alignment.
 """
 
 from __future__ import annotations
 
 import bz2
 import shutil
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import networkx as nx
 import pytest
 
 from graphclust2.formats.stockholm import parse_stockholm
@@ -217,6 +221,10 @@ def test_pipeline_validation(tmp_path):
         run_pipeline(fa, out, nonsense=1)
     with pytest.raises(FileNotFoundError):
         run_pipeline(tmp_path / "missing.fa", out)
+    with pytest.raises(ValueError, match=r"^jobs must"):
+        run_pipeline(fa, out, jobs=0)
+    with pytest.raises(ValueError, match=r"cluster_jobs must"):
+        run_pipeline(fa, out, cluster_jobs=0)
 
 
 def test_pipeline_params_defaults():
@@ -224,10 +232,159 @@ def test_pipeline_params_defaults():
     assert p.flavor == "rnafold"
     assert p.rounds == 1
     assert p.r2r is True
+    assert p.network is True  # relatedness network on by default
+    assert p.jobs == 1
+    assert p.cluster_jobs == 1  # serial refinement by default
     assert p.preprocess.max_length == 250  # workflow value, not 10000
     assert p.preprocess.win_shift == 70
     assert p.cmfinder_gap_value == "1.0"
     assert p.knn == 10
+
+
+# ---------------------------------------------------------------------------
+# unit tier — parallel per-candidate refinement (_run_round)
+# ---------------------------------------------------------------------------
+
+
+def _install_round_mocks(monkeypatch, tmp_path, sleeps, n_cand):
+    """Replace every external stage inside ``_run_round`` with a recorder.
+
+    ``sleeps`` maps candidate keys (``"1.1"`` ...) to the seconds the fake
+    LocARNA call for that candidate sleeps — chosen so completion order is
+    the *reverse* of submission order.  Candidate ``"1.2"`` always returns
+    no passing subtree (the skip path).  Returns a state dict with the
+    observed ``max_active`` refinement count and the fake collection's
+    kwargs.
+    """
+    import graphclust2.pipeline as pl
+    from graphclust2.stages.nspdk import CandidateClustersResult
+
+    fast_cluster = tmp_path / "fast_cluster"
+    fast_cluster.write_text(
+        "".join(f"c{i}\n" for i in range(1, n_cand + 1)))
+
+    state = {"max_active": 0, "collected": None}
+    lock = threading.Lock()
+    active = 0
+
+    def fake_candidate_clusters(*args, **kwargs):
+        return CandidateClustersResult(
+            ci=1, workdir=tmp_path, fast_cluster=fast_cluster,
+            fast_cluster_sim=fast_cluster, num_candidates=n_cand,
+        )
+
+    def fake_pre_mlocarna(fast_cluster, data_fasta, sim, data_map, knn,
+                          *, ci=1, cluster_dir=None, force=False):
+        cd = Path(cluster_dir)
+        cd.mkdir(parents=True, exist_ok=True)
+        return cd
+
+    def fake_locarna(center_fa, tree_file, matrix_tree, data_map, wd,
+                     *, jobs=1, force=False, **opts):
+        nonlocal active
+        clus = Path(center_fa).name[: -len(".center.fa")]
+        with lock:
+            active += 1
+            state["max_active"] = max(state["max_active"], active)
+        try:
+            time.sleep(sleeps[clus])
+            if clus == "1.2":
+                return None  # LocARNA found no passing subtree -> skip
+            return Path(wd) / "best.stk"
+        finally:
+            with lock:
+                active -= 1
+
+    def fake_cmfinder(best_aln, cmfinder_fa, wd, **kwargs):
+        return Path(cmfinder_fa)
+
+    def fake_infernal(stk, scan_fa, wd, infernal_params, *, force=False):
+        wd = Path(wd)
+        wd.mkdir(parents=True, exist_ok=True)
+        cm, tbl = wd / "model.cm", wd / "model.tblout"
+        cm.write_text("CM\n")
+        tbl.write_text("# tblout\n")
+        return SimpleNamespace(cm=cm, tblout=tbl)
+
+    def fake_collection(**kwargs):
+        state["collected"] = kwargs
+        return SimpleNamespace(
+            final_soft=tmp_path / "soft",
+            final_used_cmsearch=tmp_path / "used",
+            combined_cm_out=tmp_path / "cmout",
+        )
+
+    monkeypatch.setattr(pl, "candidate_clusters", fake_candidate_clusters)
+    monkeypatch.setattr(pl, "run_pre_mlocarna", fake_pre_mlocarna)
+    monkeypatch.setattr(pl, "run_locarna_best_subtree", fake_locarna)
+    monkeypatch.setattr(pl, "run_cmfinder", fake_cmfinder)
+    monkeypatch.setattr(pl, "run_infernal", fake_infernal)
+    monkeypatch.setattr(pl, "run_collection", fake_collection)
+    return state
+
+
+def _call_round(tmp_path, params):
+    import graphclust2.pipeline as pl
+
+    cm_paths: dict[str, Path] = {}
+    res = pl._run_round(
+        1, params, tmp_path, SimpleNamespace(outdir=tmp_path),
+        tmp_path / "svector", tmp_path / "data.fasta", tmp_path / "names",
+        tmp_path / "map", tmp_path / "scan.fasta", cm_paths,
+        None, None, None, None,
+    )
+    return res, cm_paths
+
+
+def test_run_round_parallel_refinement_order_and_concurrency(
+        tmp_path, monkeypatch):
+    """cluster_jobs > 1: results are collected in submission order despite
+    the reversed completion order, skips are recorded, and the candidates
+    really ran concurrently."""
+    state = _install_round_mocks(
+        monkeypatch, tmp_path,
+        sleeps={"1.1": 0.05, "1.2": 0.0, "1.3": 0.05}, n_cand=3,
+    )
+    res, cm_paths = _call_round(tmp_path, PipelineParams(cluster_jobs=2))
+
+    # pool.map preserves submission order (1.1 before 1.3 even though 1.3
+    # finishes first); 1.2 skipped via the no-subtree path
+    assert [m[0] for m in res.models] == ["1.1", "1.3"]
+    assert res.skipped_clusters == ["1.2"]
+    assert res.n_models == 2
+    assert set(cm_paths) == {"1.1", "1.3"}
+
+    collected = state["collected"]
+    assert [(c, i) for c, i, _ in collected["cmsearch_tblouts"]] == \
+        [(1, 1), (1, 3)]
+    # model trees are passed for every candidate, skipped ones included
+    assert [(c, i) for c, i, _ in collected["model_tree_fa"]] == \
+        [(1, 1), (1, 2), (1, 3)]
+
+    # 2 workers with overlapping sleeps -> genuine concurrency
+    assert state["max_active"] >= 2
+
+
+def test_run_round_serial_refinement_never_overlaps(tmp_path, monkeypatch):
+    """cluster_jobs = 1 (default): strictly serial, same order/results."""
+    state = _install_round_mocks(
+        monkeypatch, tmp_path,
+        sleeps={"1.1": 0.02, "1.2": 0.0, "1.3": 0.02}, n_cand=3,
+    )
+    res, _ = _call_round(tmp_path, PipelineParams(cluster_jobs=1))
+    assert [m[0] for m in res.models] == ["1.1", "1.3"]
+    assert res.skipped_clusters == ["1.2"]
+    assert state["max_active"] == 1
+
+
+def test_run_round_single_candidate_stays_serial(tmp_path, monkeypatch):
+    """One candidate -> serial path even when cluster_jobs > 1."""
+    state = _install_round_mocks(
+        monkeypatch, tmp_path, sleeps={"1.1": 0.0}, n_cand=1,
+    )
+    res, _ = _call_round(tmp_path, PipelineParams(cluster_jobs=4))
+    assert [m[0] for m in res.models] == ["1.1"]
+    assert state["max_active"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -281,12 +438,30 @@ def test_pipeline_end_to_end(rf00005_fasta, tmp_path):
     for svg in svgs:
         assert svg.stat().st_size > 1000
 
+    # relatedness network: readable GraphML with RNA + cluster nodes, and
+    # the r2r diagrams are linked in as a node attribute
+    assert result.network is not None
+    assert result.network.graphml.exists()
+    assert (tmp_path / "out" / "network" / "network.stats.txt").exists()
+    g = nx.read_graphml(result.network.graphml)
+    n_rna = sum(1 for _, d in g.nodes(data=True)
+                if d.get("node_type") == "rna")
+    n_clus = sum(1 for _, d in g.nodes(data=True)
+                 if d.get("node_type") == "cluster")
+    assert n_rna == result.network.n_rna_nodes > 0
+    assert n_clus == result.network.n_cluster_nodes
+    assert n_clus == result.final_collection.n_clusters
+    assert len(g.edges) == result.network.n_edges
+    for _, d in g.nodes(data=True):
+        if d.get("node_type") == "cluster" and d.get("r2r_svg"):
+            assert Path(d["r2r_svg"]).exists()
+
 
 @requires_all_tools
 def test_pipeline_resume(rf00005_fasta, tmp_path):
     """A second run over a completed output dir resumes (no redo) and still
     produces the r2r diagrams (whose CM paths are rebuilt from the resume
-    markers)."""
+    markers) and the relatedness network (rebuilt from the GraphML)."""
     out = tmp_path / "out"
     first = run_pipeline(rf00005_fasta, out)
     n_svgs = len(list((out / "r2r").glob("cluster_*.svg")))
@@ -297,3 +472,8 @@ def test_pipeline_resume(rf00005_fasta, tmp_path):
     assert second.final_collection.n_clusters == first.final_collection.n_clusters
     # r2r resumed too: diagrams still present, none lost
     assert len(list((out / "r2r").glob("cluster_*.svg"))) == n_svgs
+    # network stage resumed from its marker: same graph counts
+    assert second.network is not None
+    assert second.network.graphml.exists()
+    assert second.network.n_rna_nodes == first.network.n_rna_nodes
+    assert second.network.n_edges == first.network.n_edges

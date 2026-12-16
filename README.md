@@ -9,10 +9,12 @@ Siederdissen, *Systematic evaluation of RNA structural dissimilarity metrics
 reveals determinants of clustering performance*, Methods 2019).
 
 The pipeline wraps the same mature binaries as the original Galaxy workflows
-(NSPDK, LocARNA, CMfinder, Infernal, RNAfold/RNAshapes) and adds one new
-feature: **per-final-cluster R2R consensus diagrams** — every cluster the
+(NSPDK, LocARNA, CMfinder, Infernal, RNAfold/RNAshapes) and adds two new
+features: **per-final-cluster R2R consensus diagrams** — every cluster the
 pipeline finds is rendered as an [R2R](https://www.jotset.de/r2r/)
-consensus-structure diagram of its complete member set.
+consensus-structure diagram of its complete member set — and an
+**RNA/cluster relatedness network** exported as GraphML for visualisation in
+[Cytoscape](https://cytoscape.org/) (see below).
 
 ```
 input.fa
@@ -27,7 +29,8 @@ input.fa
            CMfinder consensus motif ───► CMFINDER/<round>.<i>/
            Infernal build/calib/search► INFERNAL/<round>.<i>/
            collection (partitioning) ──► COLLECT/<round>/
-      └─ R2R consensus diagrams ──────► r2r/cluster_<idx>.svg
+      ├─ R2R consensus diagrams ──────► r2r/cluster_<idx>.svg
+      └─ relatedness network ─────────► network/network.graphml
 ```
 
 ## Installation
@@ -61,7 +64,15 @@ Options:
                           suboptimals
   --force                 Redo every stage, ignoring resume markers
   --r2r / --no-r2r        Produce per-cluster R2R diagrams (default: on)
-  --jobs N                LocARNA subtree / cmcalibrate parallelism
+  --network / --no-network
+                          Produce the RNA/cluster relatedness network
+                          (default: on)
+  --jobs N                Intra-stage parallelism per candidate cluster:
+                          LocARNA subtree alignments, cmcalibrate CPUs,
+                          RNAshapes calls, RNAfold threads (default: 1)
+  --cluster-jobs N        Candidate clusters refined concurrently
+                          (LocARNA -> cmfinder -> Infernal) + R2R diagrams
+                          (default: 1)
   --knn INT               Neighbourhood size per candidate cluster (10)
   --max-length NT         Preprocessing window size (workflow: 250)
   --win-shift PCT         Window shift in percent (workflow: 70)
@@ -75,6 +86,25 @@ Example — two-round run with shape suboptimals:
 pixi run graphclust2 run reference/GraphClust-2/data/Rfam-cliques-dataset/cliques-high-representatives.fa \
     -o results/ --rounds 2 --flavor rnashapes --jobs 4
 ```
+
+### Parallelism
+
+Two independent knobs, both defaulting to serial (1) so the default run is
+byte-identical to the single-threaded baseline:
+
+* `--jobs N` — parallelism *within* one candidate cluster's work: LocARNA
+  subtree alignments, `cmcalibrate --cpu`, RNAshapes calls (`rnashapes`
+  flavor) and RNAfold batch threads (`rnafold` flavor).
+* `--cluster-jobs N` — number of *candidate clusters* refined concurrently
+  (the LocARNA → cmfinder → Infernal chain) and drawn in parallel by R2R.
+
+Rule of thumb on a multicore box: keep `cluster-jobs × jobs ≤ CPU count`
+(the pipeline warns when it is exceeded). On a 16-core/32-thread machine, a
+good starting point is `--cluster-jobs 8 --jobs 4`. Note that each concurrent
+Infernal stage holds its cmsearch scan database in memory, so very large
+`--cluster-jobs` values multiply peak RAM. Outputs are deterministic: every
+parallel stage collects results in submission order, and the RNAfold/RNAshapes
+parallelism produces output identical to the serial run.
 
 ### Rounds
 
@@ -108,8 +138,9 @@ short-circuits on its own completion state:
 * **LocARNA** — per candidate cluster; skipped when
   `LOCARNA/<round>.<i>/MODEL/best_subtree.aln` and its `results/result.aln`
   exist. Individual subtree alignments inside are resumable separately.
-* **CMfinder / Infernal / Collect / R2R** — completion markers
-  (`.pp.DONE`, `.infernal.done`, `.collect.done`, `.r2r.done`).
+* **CMfinder / Infernal / Collect / R2R / network** — completion markers
+  (`.pp.DONE`, `.infernal.done`, `.collect.done`, `.r2r.done`,
+  `.network.done`).
 * **Preprocessing** is the one stage that always re-runs (pure Python, a
   few seconds; it reconstructs its in-memory fragment table).
 
@@ -130,6 +161,7 @@ An interrupted run can simply be re-invoked; partially written outputs (e.g.
 | `INFERNAL/<round>.<i>/` | CM, calibration, cmsearch tblout |
 | `COLLECT/<round>/` | final partitions, per-cluster FASTAs, `RESULTS.zip`, `evaluation.txt` |
 | `r2r/` | one consensus diagram per final cluster |
+| `network/` | `network.graphml` + `network.stats.txt` — the relatedness network |
 
 The final cluster assignments live in
 `COLLECT/<round>/RESULTS/partitions/final_partition.hard.merged`
@@ -152,6 +184,48 @@ After the final round, each final cluster is diagrammed with
 
 This replaces the original GraphClust-2 web workflow's "top 5 RNAs"
 diagramming with a diagram of the *whole* final cluster.
+
+## Relatedness network (new feature)
+
+After the final round the pipeline builds an RNA–cluster relatedness network
+and exports it as **GraphML** (`network/network.graphml`, plus a
+`network.stats.txt` summary), ready for [Cytoscape](https://cytoscape.org/)
+or any other GraphML-aware tool. The graph is a `networkx.MultiGraph`:
+
+* **RNA nodes** — one per clustered *fragment* (the unit the pipeline
+  clusters, key `SEQ<idx>#<start>#<end>#<strand>`), carrying the source
+  sequence's attributes (`orig_id`, `orig_header`, `start`, `end`, `strand`,
+  `seq_len`) so fragments can be grouped/labelled by their original sequence.
+* **Cluster nodes** — one per final cluster, with `n_members`, the
+  `source_candidate` (the candidate contributing most hits — the same pick
+  the R2R stage uses), all `merged_candidates`, and the R2R diagram path
+  (`r2r_svg`) when diagrams were produced.
+* **Membership edges** (RNA ↔ cluster) — with the cmsearch evidence
+  (`bitscore`, `evalue`) and the originating `candidate`.
+* **Cluster–cluster edges** — one per candidate cluster whose hits were
+  split across several final clusters by the overlap merge, carrying the
+  `candidate` key and `weight = min(hit counts of the two clusters)` — the
+  cluster-level relatedness signal.
+
+Numeric attributes are written with typed GraphML keys, so Cytoscape can use
+them directly for styling.
+
+### Visualising in Cytoscape
+
+1. **File → Import → Import from File…** → `network/network.graphml`
+   (network: *undirected*, data imported as *graph* attributes).
+2. Suggested styling (Style panel):
+   * *Node Fill Color* — continuous mapping on `node_type` to separate RNA
+     (e.g. light blue) from cluster (e.g. orange) nodes; or map `n_members`
+     for a size gradient on cluster nodes.
+   * *Node Label* — `fragment_key` for RNA nodes, `label` for clusters.
+   * *Edge Stroke Color / Width* — split by `edge_type`: membership edges
+     thin grey, `candidate_link` edges coloured by `candidate` and weighted
+     by `weight` (Width → continuous mapping on `weight`).
+3. A common first view: **Layout → Preferred Layout** (force-directed) or
+   the *NetworkAnalyzer* bundled layout, then filter membership edges out
+   (Edge Filter on `edge_type == "candidate_link"`) to see the cluster-level
+   relatedness alone.
 
 ## Development
 

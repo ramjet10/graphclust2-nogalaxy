@@ -51,8 +51,21 @@ def main() -> None:
 @click.option("--r2r/--no-r2r", "r2r", default=True, show_default=True,
               help="Produce per-final-cluster R2R consensus diagrams "
                    "(OUTDIR/r2r/*.svg).")
+@click.option("--network/--no-network", "network", default=True,
+              show_default=True,
+              help="Produce the RNA/cluster relatedness network "
+                   "(OUTDIR/network/network.graphml, importable into "
+                   "Cytoscape).")
 @click.option("--jobs", type=int, default=1, show_default=True, metavar="N",
-              help="Parallelism for LocARNA subtree search and cmcalibrate.")
+              help="Intra-stage parallelism per candidate cluster: LocARNA "
+                   "subtree alignments, cmcalibrate CPUs, RNAshapes calls "
+                   "(rnashapes flavor) and RNAfold threads.")
+@click.option("--cluster-jobs", type=int, default=1, show_default=True,
+              metavar="N",
+              help="Number of candidate clusters refined concurrently "
+                   "(LocARNA -> cmfinder -> Infernal) and R2R diagrams drawn "
+                   "in parallel. 1 = serial (default). Rule of thumb: "
+                   "cluster-jobs * jobs <= CPU count.")
 @click.option("--knn", type=int, default=10, show_default=True,
               help="Neighbourhood size per candidate cluster.")
 @click.option("--max-length", type=int, default=None, metavar="NT",
@@ -72,7 +85,9 @@ def run(
     flavor: str,
     force: bool,
     r2r: bool,
+    network: bool,
     jobs: int,
+    cluster_jobs: int,
     knn: int,
     max_length: int | None,
     win_shift: int | None,
@@ -83,8 +98,9 @@ def run(
 
     Stages: preprocessing -> structure encoding -> gSpan -> NSPDK sparse
     vectors -> candidate clustering -> LocARNA/CMfinder/Infernal refinement
-    per candidate cluster -> collection -> R2R consensus diagrams.  Existing
-    stage outputs are resumed automatically (use --force to redo).
+    per candidate cluster -> collection -> R2R consensus diagrams ->
+    relatedness network (GraphML).  Existing stage outputs are resumed
+    automatically (use --force to redo).
     """
     setup_logging(verbose)
     params = PipelineParams(
@@ -92,7 +108,9 @@ def run(
         flavor=flavor,
         force=force,
         r2r=r2r,
+        network=network,
         jobs=jobs,
+        cluster_jobs=cluster_jobs,
         knn=knn,
     )
     if max_length is not None:
@@ -129,4 +147,8 @@ def run(
     if result.r2r is not None:
         click.echo(f" r2r diagrams     : {result.r2r.n_ok}/{len(result.r2r.results)} "
                    f"-> {result.r2r.outdir}")
+    if result.network is not None:
+        click.echo(f" network          : {result.network.n_rna_nodes} RNA + "
+                   f"{result.network.n_cluster_nodes} cluster nodes, "
+                   f"{result.network.n_edges} edges -> {result.network.graphml}")
     click.echo("=" * 71)

@@ -41,6 +41,8 @@ graphclust2 = { path = ".", editable = true }
 [pypi-dependencies]
 click = ">=8.1"
 pyyaml = ">=6.0"
+# relatedness-network stage (GraphML export for Cytoscape & co.)
+networkx = ">=3.0"
 
 [tasks]
 # Install/run helpers

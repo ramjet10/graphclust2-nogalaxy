@@ -23,7 +23,8 @@ and its ``_2r``/``_3r`` round-chained variants):
              cmsearch ────────────► INFERNAL/ci.i/ (model.cmfinder.cm,
              │                                   model.cmfinder.cmsearch.tbl)
            collection(ci) ────────► COLLECT/ci/ (final partitions, RESULTS/)
-      └─ r2r (final round) ───────► r2r/cluster_<idx>.svg
+      ├─ r2r (final round) ───────► r2r/cluster_<idx>.svg
+      └─ network (final round) ───► network/network.graphml
 
 Rounds: round ``ci > 1`` feeds the previous round's ``final_partition.soft``
 and ``fast_cluster`` into :func:`candidate_clusters`, and the previous round's
@@ -49,8 +50,10 @@ from __future__ import annotations
 
 import bz2
 import dataclasses
+import os
 import shutil
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
@@ -61,6 +64,7 @@ from .stages.gspan import GSpanParams, run_gspan_fold
 from .stages.gspan_rnashapes import RnaShapesGSpanParams, run_gspan_rnashapes
 from .stages.infernal import InfernalParams, run_infernal
 from .stages.locarna import run_locarna_best_subtree
+from .stages.network import NetworkResult, run_network_stage
 from .stages.nspdk import (
     NspdkParams,
     candidate_clusters,
@@ -107,7 +111,12 @@ class PipelineParams:
     flavor: str = "rnafold"  # rnafold (MFE) | rnashapes (shape suboptimals)
     force: bool = False
     r2r: bool = True  # produce per-final-cluster r2r consensus diagrams
-    jobs: int = 1  # LocARNA subtree parallelism / cmcalibrate cpu count
+    network: bool = True  # produce the RNA/cluster relatedness network
+    jobs: int = 1  # intra-stage parallelism: LocARNA subtree alignments,
+                   # cmcalibrate cpu count, RNAshapes calls (rnashapes
+                   # flavor), RNAfold threads, r2r is NOT covered here
+    cluster_jobs: int = 1  # candidate clusters refined concurrently
+                           # (LocARNA -> cmfinder -> Infernal) + r2r diagrams
     knn: int = 10  # neighbours per candidate cluster (NSPDK + preMlocarna)
     cmfinder_gap_value: str = "1.0"  # cmfinder --g value
 
@@ -156,6 +165,7 @@ class PipelineResult:
     rounds: list[RoundResult] = field(default_factory=list)
     final_collection: CollectResult | None = None
     r2r: R2RStageResult | None = None
+    network: NetworkResult | None = None
     n_final_clusters: int = 0
     stop_reason: str = ""
 
@@ -273,6 +283,22 @@ def run_pipeline(
             f"flavor must be one of {_FLAVORS}, got '{params.flavor}'")
     if params.rounds < 1:
         raise ValueError(f"rounds must be >= 1, got {params.rounds}")
+    if params.jobs < 1:
+        raise ValueError(f"jobs must be >= 1, got {params.jobs}")
+    if params.cluster_jobs < 1:
+        raise ValueError(
+            f"cluster_jobs must be >= 1, got {params.cluster_jobs}")
+
+    # total thread pressure of the parallel stages: cluster_jobs candidate
+    # clusters refined concurrently, each running up to jobs intra-stage
+    # tasks (LocARNA subtrees / cmcalibrate / RNAshapes / RNAfold).
+    n_cpu = os.cpu_count() or 1
+    if params.cluster_jobs * params.jobs > n_cpu:
+        log.warning(
+            "cluster_jobs * jobs = %d exceeds the %d available CPU(s) — "
+            "expecting oversubscription (threads will time-share)",
+            params.cluster_jobs * params.jobs, n_cpu,
+        )
 
     input_fasta = Path(input_fasta)
     if not input_fasta.exists():
@@ -293,8 +319,13 @@ def run_pipeline(
     # ---- stage 1: structure encoding -> gSpan ----------------------------
     gspan_dir = ensure_dir(outdir / "GSPAN")
     if params.flavor == "rnafold":
+        rnafold_params = params.rnafold
+        if params.jobs > 1:
+            rnafold_params = dataclasses.replace(
+                rnafold_params, threads=params.jobs
+            )
         fold_file = run_rnafold(
-            data_fasta, gspan_dir / "data.fasta.fold", params.rnafold,
+            data_fasta, gspan_dir / "data.fasta.fold", rnafold_params,
             force=force,
         )
         gspan_files = run_gspan_fold(
@@ -302,7 +333,8 @@ def run_pipeline(
         )
     else:
         gspan_files = run_gspan_rnashapes(
-            data_fasta, gspan_dir, params.rnashapes_gspan, force=force
+            data_fasta, gspan_dir, params.rnashapes_gspan, force=force,
+            jobs=params.jobs,
         )
     if not gspan_files:
         raise RuntimeError(
@@ -356,7 +388,8 @@ def run_pipeline(
         if specs:
             r2r_out = ensure_dir(outdir / "r2r")
             result.r2r = run_r2r_stage(
-                specs, r2r_out, params.r2r_params, force=force
+                specs, r2r_out, params.r2r_params, force=force,
+                jobs=params.cluster_jobs,
             )
             result.n_final_clusters = final_coll.n_clusters
         else:
@@ -364,6 +397,23 @@ def run_pipeline(
                         "CM — no diagrams written")
     elif params.r2r:
         log.info("r2r: no final clusters — skipping diagrams")
+
+    # ---- stage 7: relatedness network (final clusters) --------------------
+    if params.network:
+        if final_coll is not None and final_coll.n_clusters > 0:
+            r2r_diagrams = None
+            if result.r2r is not None:
+                r2r_diagrams = {
+                    r.name.removeprefix("cluster_"): r.diagram
+                    for r in result.r2r.results
+                    if r.ok and r.diagram is not None
+                }
+            result.network = run_network_stage(
+                final_coll, preproc.fragments, outdir / "network",
+                r2r_diagrams=r2r_diagrams, force=force,
+            )
+        else:
+            log.info("network: no final clusters — skipping diagram")
 
     log.info(
         "pipeline done: %d round(s), %s",
@@ -434,16 +484,20 @@ def _run_round(
         n_clusters = sum(1 for line in fh if line.strip())
 
     # ---- per-candidate-cluster refinement ---------------------------------
-    tblouts: list[tuple[int, int, Path]] = []
-    model_tree_fa: list[tuple[int, int, Path]] = []
-    for i in range(1, n_clusters + 1):
+    def _refine_cluster(i: int) -> tuple[str, object, Path]:
+        """LocARNA -> cmfinder -> Infernal for candidate cluster ``ci.i``.
+
+        Returns ``(clus, infernal_result_or_None, model_tree_fa)``; the
+        Infernal result is None when LocARNA found no passing subtree.  Each
+        cluster writes only its own LOCARNA/CMFINDER/INFERNAL directories,
+        so clusters are independent and can be refined concurrently.
+        """
         clus = f"{ci}.{i}"
         center_fa = cluster_dir / f"{clus}.center.fa"
         tree_file = cluster_dir / f"{clus}.tree"
         matrix_tree = cluster_dir / f"{clus}.matrix.tree"
         cmfinder_fa = cluster_dir / f"{clus}.cmfinder.fa"
         model_tree = cluster_dir / f"{clus}.model.tree.fa"
-        model_tree_fa.append((ci, i, model_tree))
 
         locarna_wd = ensure_dir(outdir / "LOCARNA" / clus)
         best_aln = run_locarna_best_subtree(
@@ -451,10 +505,7 @@ def _run_round(
             jobs=params.jobs, force=force, **params.locarna_opts,
         )
         if best_aln is None:
-            log.warning("cluster %s: LocARNA found no passing subtree — "
-                        "no model built", clus)
-            res.skipped_clusters.append(clus)
-            continue
+            return clus, None, model_tree
 
         stk = run_cmfinder(
             best_aln, cmfinder_fa,
@@ -476,8 +527,31 @@ def _run_round(
             infernal_params,
             force=force,
         )
+        return clus, infer, model_tree
+
+    indices = list(range(1, n_clusters + 1))
+    if params.cluster_jobs > 1 and n_clusters > 1:
+        log.info(
+            "Round %d: refining %d candidate clusters with %d parallel "
+            "worker(s) — note that each concurrent cmsearch holds the scan "
+            "database in memory", ci, n_clusters, params.cluster_jobs,
+        )
+        with ThreadPoolExecutor(max_workers=params.cluster_jobs) as pool:
+            outcomes = list(pool.map(_refine_cluster, indices))
+    else:
+        outcomes = [_refine_cluster(i) for i in indices]
+
+    tblouts: list[tuple[int, int, Path]] = []
+    model_tree_fa: list[tuple[int, int, Path]] = []
+    for idx, (clus, infer, model_tree) in zip(indices, outcomes):
+        model_tree_fa.append((ci, idx, model_tree))
+        if infer is None:
+            log.warning("cluster %s: LocARNA found no passing subtree — "
+                        "no model built", clus)
+            res.skipped_clusters.append(clus)
+            continue
         cm_paths[clus] = infer.cm
-        tblouts.append((ci, i, infer.tblout))
+        tblouts.append((ci, idx, infer.tblout))
         res.models.append((clus, infer.cm, infer.tblout))
     res.n_models = len(res.models)
     log.info("Round %d: %d/%d candidate clusters reached cmsearch",

@@ -66,6 +66,15 @@ def test_flags_toggle_off():
         assert flag not in cmd
 
 
+def test_threads_flag():
+    # serial (default): no batching flag at all
+    assert not any(c.startswith("--jobs") for c in build_rnafold_cmd(
+        RNAfoldParams()))
+    # threads > 1: the long '--jobs=N' form (the short '-j' takes no value)
+    cmd = build_rnafold_cmd(RNAfoldParams(threads=4))
+    assert "--jobs=4" in cmd
+
+
 # ---------------------------------------------------------------------------
 # integration tier
 # ---------------------------------------------------------------------------

@@ -628,4 +628,71 @@ NSPDK re-invocation for the 0-byte case). Full suite: **204 passed** (~54 s).
   infernal / collect / r2r (markers). Summary block identical (10/10 diagrams). The
   resume contract promised in the plan/README now holds end-to-end.
 
+### 2026-12-16 (session 6) — Multithreaded parallelism + relatedness network (221 tests passing)
+
+Two user-requested additions, both default-off-in-behaviour (serial defaults
+preserve the byte-exact baseline):
+
+**Parallelism (`--jobs` extension + new `--cluster-jobs`):**
+- `pipeline._run_round`: the serial per-candidate refinement loop
+  (LocARNA → cmfinder → Infernal) now runs in a `ThreadPoolExecutor` when
+  `cluster_jobs > 1` (and `n_clusters > 1`); `pool.map` collects results in
+  submission order → identical `res.models` / `tblouts` / `cm_paths`
+  regardless of completion order. Shared state (`res.models`,
+  `res.skipped_clusters`, `cm_paths`) is mutated only in the main thread;
+  each cluster writes only its own LOCARNA/CMFINDER/INFERNAL dirs.
+- `run_r2r_stage(..., jobs=N)`: per-cluster diagrams in a thread pool
+  (each writes its own `<name>.*` files + marker; `run_r2r_for_cluster`
+  already catches per-cluster exceptions), results in input order.
+- `run_gspan_rnashapes(..., jobs=N)`: the independent per-(sequence, window)
+  RNAshapes calls are prefetched in a thread pool (outputs held in memory)
+  and consumed in order by the conversion loop → byte-identical gSpan
+  output. Window/shift/level selection extracted into `select_windows()` +
+  `window_shift_level()` so prefetch and main loop cannot drift.
+- RNAfold: `RNAfoldParams.threads` adds ViennaRNA's batch parallelism.
+  **Flag discovery:** `-p N` is the *partition function* (RNAfold tries to
+  open "N" as an input file); `-j N` fails because the short `-j` takes no
+  separate value (`-j=4` → "invalid numeric value: =4"). The correct form is
+  the long option `--jobs=N` — verified byte-identical output vs serial.
+- `PipelineParams`: `jobs`/`cluster_jobs` validated (`>= 1`); oversubscription
+  warning when `cluster_jobs * jobs > os.cpu_count()`. CLI: `--cluster-jobs`,
+  updated `--jobs` help. NSPDK deliberately left unthreaded (9.2 docstring:
+  not fully deterministic when threaded; it threads internally anyway).
+
+**Relatedness network (`stages/network.py`, new final stage):**
+- `build_network(collection, fragments, r2r_diagrams)` → `nx.MultiGraph`:
+  RNA (fragment) nodes with preprocess-table attrs (`orig_id`, `orig_header`,
+  `start`, `end`, `strand`, `seq_len`, `fragment_key`); cluster nodes with
+  `n_members`, `source_candidate` (most-hits candidate, ties lowest key —
+  same pick as `build_r2r_specs`), `merged_candidates`, `r2r_svg`;
+  membership edges (`bitscore`/`evalue`/`candidate`); cluster–cluster edges
+  for candidates whose hits split across final clusters
+  (`weight = min(hit counts)`).
+- Node ids sanitised for XML NCNames (`#`/`+` → `_`, `rna_` prefix); original
+  key kept as attribute. GraphML written with `infer_numeric_types=True`
+  (weight/bitscore/evalue/start/end/… typed → Cytoscape style mappings work
+  directly); resume path re-reads with types from the file.
+- `run_network_stage` → `OUTDIR/network/{network.graphml,network.stats.txt}`
+  + `.network.done` marker; wired into `run_pipeline` as stage 7 (after r2r,
+  fed `preproc.fragments` + the r2r diagram paths); `PipelineResult.network`
+  + CLI summary line; `--network/--no-network` (default on).
+
+**Determinism verification (RF00005 16-seq set, serial vs `--cluster-jobs 4
+--jobs 4`):** `PREPROC/data.fasta(.scan)`, `GSPAN/` (fold + all group gspan
+files), `SVECTOR/data.svector`, soft and `final_partition.hard.merged` all
+**byte-identical** between the two runs.
+
+**Tests:** `tests/test_network.py` (13 unit tests: node-id sanitisation,
+graph construction incl. tie-breaks/parallel edges/unparsable scores, file
+output + resume + force); 3 `_run_round` parallel-refinement tests
+(monkeypatched stages; submission-order collection with reversed completion,
+genuine concurrency `max_active >= 2`, serial fallbacks); network assertions
+in the e2e + resume integration tests; `--jobs=N` cmd test. Full suite:
+**221 passed** (~57 s).
+
+**Docs:** README — parallelism section (rule of thumb `cluster-jobs * jobs ≤
+CPUs`, 16c/32t example, cmsearch RAM note), relatedness-network section with
+Cytoscape import/styling recipe, output layout + resume markers + options
+updated; `networkx>=3.0` added to pixi.toml/pyproject.toml.
+
 

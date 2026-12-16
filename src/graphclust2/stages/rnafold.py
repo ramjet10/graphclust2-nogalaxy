@@ -30,6 +30,9 @@ Fidelity notes
 * **MFE only**: no MEA, no partition function, no base-pair probabilities —
   the workflow's GSPAN step reads the single MFE structure per sequence
   (``read_vrna_fasta`` takes the first structure line as ``struct_mfe``).
+* **Parallelism**: ``threads=N`` adds ViennaRNA's ``--jobs=N`` (batch input
+  split across N threads); the output is verified identical to ``threads=1``.
+  The pipeline sets it from the global ``--jobs``.
 * Resume: an existing, non-empty output file short-circuits the stage
   (``force=True`` redoes it), matching the other stages' marker convention.
 """
@@ -57,6 +60,13 @@ class RNAfoldParams:
     no_tetra: bool = True  # --noTetra (no loop-stacking energies)
     noconv: bool = True  # --noconv (no T->U substitution)
     no_ps: bool = True  # --noPS (no postscript plot)
+    # --jobs=N: ViennaRNA's batch parallelism (splits the input into N jobs
+    # folded on multiple threads; the prediction output is verified identical
+    # to the serial run). 1 = serial (the workflow default).  The long
+    # '--jobs=N' form is required — the short '-j' takes no separate value.
+    # Note: this is NOT '-p' — that is the partition function, deliberately
+    # unused here (see the fidelity notes above).
+    threads: int = 1
     rnafold_bin: str = "RNAfold"
 
 
@@ -76,6 +86,8 @@ def build_rnafold_cmd(params: RNAfoldParams) -> list[str]:
     if params.no_ps:
         cmd.append("--noPS")
     cmd += ["-T", str(params.temperature), "-d", str(params.dangling)]
+    if params.threads > 1:
+        cmd += [f"--jobs={params.threads}"]
     return cmd
 
 

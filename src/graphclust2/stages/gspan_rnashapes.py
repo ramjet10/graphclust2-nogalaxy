@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -313,6 +314,48 @@ def _single_fasta(seq_id: str, seq: str) -> str:
     return f">{seq_id}\n{seq}\n"
 
 
+def select_windows(
+    params: RnaShapesGSpanParams, seq_len: int, no_structure_override: int
+) -> tuple[bool, list[int], list[int]]:
+    """Window-list selection (port of lines 425-440 of the perl).
+
+    Returns ``(global_folding, windows, windows_used)`` where ``windows`` is
+    the ``@WINDOWS`` list used in the ``t`` header and ``windows_used`` the
+    (possibly truncated) per-sequence list folded below.
+    """
+    global_folding = not params.windows
+    if global_folding or params.no_structure or no_structure_override:
+        windows = [seq_len]
+    else:
+        windows = list(params.windows)
+
+    windows_used = sorted(windows)
+    for w_idx in range(len(windows_used)):
+        if windows_used[w_idx] >= seq_len and windows_used[w_idx] > 1:
+            if w_idx < len(windows_used) - 1:
+                windows_used = windows_used[: w_idx + 1]
+            break
+    return global_folding, windows, windows_used
+
+
+def window_shift_level(
+    params: RnaShapesGSpanParams,
+    win_size: int,
+    level_lens: list[int],
+    change_shape_level: bool,
+) -> tuple[int, int]:
+    """``(curr_shift, curr_t)`` for one window size (the relative-shift and
+    shape-level lookup shared by the folding loop and the parallel prefetch).
+    """
+    curr_shift = 1
+    if params.shift_percent:
+        curr_shift = int((params.shift_percent / 100) * win_size)
+        if not curr_shift:
+            curr_shift = 1
+    curr_t = select_shape_level(level_lens, change_shape_level, win_size, 3)
+    return curr_shift, curr_t
+
+
 # ---------------------------------------------------------------------------
 # shrep -> gSpan conversion (port of convertShapeWindow, non-abstr path)
 # ---------------------------------------------------------------------------
@@ -527,12 +570,18 @@ def run_gspan_rnashapes(
     params: RnaShapesGSpanParams | None = None,
     prefix: str | None = None,
     force: bool = False,
+    jobs: int = 1,
 ) -> list[Path]:
     """Encode RNAshapes shape suboptimal structures into grouped gSpan files.
 
     Port of the ``fasta2shrep_gspan.pl`` execution block.  Writes one
     bz2-compressed ``{group_idx}.group.gspan.bz2`` per ``group_size``
     sequences into ``out_dir`` and returns their paths.
+
+    ``jobs > 1`` folds the independent per-(sequence, window) RNAshapes
+    calls in a thread pool up front (all outputs held in memory until their
+    sequence is converted) and consumes them in order — the gSpan output is
+    byte-identical to the serial run.
 
     Resume: when all ``ceil(n/group_size)`` expected group files already
     exist and are non-empty, the stage short-circuits and returns them
@@ -577,114 +626,140 @@ def run_gspan_rnashapes(
             current_path = None
             current_lines.clear()
 
+    # ---- optional parallel RNAshapes prefetch ------------------------------
+    # The per-(sequence, window) RNAshapes calls are independent of each other
+    # and of the conversion loop, so with jobs > 1 they are folded up front in
+    # a thread pool (outputs held in memory) and consumed in order below —
+    # the gSpan output stays byte-identical to the serial run.
+    futures: dict[tuple[int, int], Future] = {}
+    pool: ThreadPoolExecutor | None = None
+    if jobs > 1:
+        pool = ThreadPoolExecutor(max_workers=jobs)
+        for rec_i, rec in enumerate(records):
+            seq_len = len(rec.seq)
+            no_structure_override = 1 if seq_len < GSPAN_SEQ_MINLEN else 0
+            _, _, windows_used = select_windows(
+                params, seq_len, no_structure_override
+            )
+            struct_meta_keys = [k for k in rec.meta if "#FS" in k or "#S" in k]
+            if (
+                struct_meta_keys
+                and not params.no_structure
+                and not no_structure_override
+            ):
+                windows_used = []  # fixed structure given — no shape folding
+            for w_idx, win_size in enumerate(windows_used):
+                curr_shift, curr_t = window_shift_level(
+                    params, win_size, level_lens, change_shape_level
+                )
+                seq_fasta = _single_fasta(rec.id, rec.seq)
+                futures[(rec_i, w_idx)] = pool.submit(
+                    call_rnashapes, params, seq_fasta, win_size,
+                    curr_shift, curr_t, seq_len,
+                )
+
     gspanno = 0
-    for rec in records:
-        gspanno += 1
+    try:
+        for rec_i, rec in enumerate(records):
+            gspanno += 1
 
-        # group file rotation (port of the (GSPANNO-1) % groupsize logic)
-        if (gspanno - 1) % params.group_size == 0:
-            close_group()
-            group_idx = (gspanno - 1) // params.group_size + 1
-            stem = f"{group_idx}.group.gspan"
-            if prefix:
-                stem = f"{prefix}.{stem}"
-            current_path = out_dir / stem
+            # group file rotation (port of the (GSPANNO-1) % groupsize logic)
+            if (gspanno - 1) % params.group_size == 0:
+                close_group()
+                group_idx = (gspanno - 1) // params.group_size + 1
+                stem = f"{group_idx}.group.gspan"
+                if prefix:
+                    stem = f"{prefix}.{stem}"
+                current_path = out_dir / stem
 
-        # read_fasta_file already splits the header like the perl
-        # ($header =~ /(\S+)\s*([\S*\s*]*)/): id = first token, header = rest
-        seq_id = rec.id
-        seq_header = rec.header
-        seq_len = len(rec.seq)
-        seq = rec.seq
+            # read_fasta_file already splits the header like the perl
+            # ($header =~ /(\S+)\s*([\S*\s*]*)/): id = first token, header = rest
+            seq_id = rec.id
+            seq_header = rec.header
+            seq_len = len(rec.seq)
+            seq = rec.seq
 
-        no_structure_override = 1 if seq_len < GSPAN_SEQ_MINLEN else 0
+            no_structure_override = 1 if seq_len < GSPAN_SEQ_MINLEN else 0
 
-        # window list (port of lines 425-440)
-        global_folding = not params.windows
-        if global_folding or params.no_structure or no_structure_override:
-            windows = [seq_len]
-        else:
-            windows = list(params.windows)
-        windows_for_header = list(windows)  # @WINDOWS as used in the t header
-
-        windows_used = sorted(windows)
-        for w_idx in range(len(windows_used)):
-            if windows_used[w_idx] >= seq_len and windows_used[w_idx] > 1:
-                if w_idx < len(windows_used) - 1:
-                    windows_used = windows_used[: w_idx + 1]
-                break
-
-        add_seq_graph_t = (
-            params.seq_graph_t or bool(params.no_structure) or bool(no_structure_override)
-        )
-
-        graph_header = get_graph_header_rnashapes(
-            seq_id,
-            seq_header,
-            windows_for_header,
-            params.shift_percent,
-            e,
-            c,
-            params.shape_levels,
-            params.ignore_unstable,
-            params.structure_probs,
-            params.max_shreps,
-            params.cue,
-            params.sample_iterations,
-            params.sample_min_length,
-            params.shape_probs,
-            params.t_filter,
-            seq_len,
-            params.no_structure or bool(no_structure_override),
-            global_folding,
-        )
-        current_lines.append(graph_header.rstrip("\n"))
-
-        gi = 0
-
-        # whole-sequence unstructured graph (-seq-graph-t)
-        if add_seq_graph_t:
-            u_lines, gi = convert_seq_window(seq, seq_len, 1, gi, graph_header)
-            current_lines.extend(u_lines)
-
-        # fixed structure given via #FS/#S meta lines (LocARNA-style handling)
-        struct_meta_keys = [k for k in rec.meta if "#FS" in k or "#S" in k]
-        if struct_meta_keys and not params.no_structure and not no_structure_override:
-            tag = "#FS" if "#FS" in rec.meta else "#S"
-            shrep = [rec.meta[tag], "ENERGY", "0.00", "SHAPE", tag]
-            gi = convert_shape_window(
-                [shrep], seq, seq_len, 1, gi, graph_header,
-                params.cue, params.stacks, current_lines,
+            # window list (port of lines 425-440)
+            global_folding, windows, windows_used = select_windows(
+                params, seq_len, no_structure_override
             )
-            windows_used = []  # no shape folding if we have a fixed structure
+            windows_for_header = list(windows)  # @WINDOWS as used in the t header
 
-        # shape folding per window size
-        for win_size in windows_used:
-            curr_shift = 1
-            if params.shift_percent:
-                curr_shift = int((params.shift_percent / 100) * win_size)
-                if not curr_shift:
-                    curr_shift = 1
-            curr_t = select_shape_level(
-                level_lens, change_shape_level, win_size, 3
+            add_seq_graph_t = (
+                params.seq_graph_t or bool(params.no_structure) or bool(no_structure_override)
             )
 
-            seq_fasta = _single_fasta(seq_id, seq)
-            output = call_rnashapes(
-                params, seq_fasta, win_size, curr_shift, curr_t, seq_len
+            graph_header = get_graph_header_rnashapes(
+                seq_id,
+                seq_header,
+                windows_for_header,
+                params.shift_percent,
+                e,
+                c,
+                params.shape_levels,
+                params.ignore_unstable,
+                params.structure_probs,
+                params.max_shreps,
+                params.cue,
+                params.sample_iterations,
+                params.sample_min_length,
+                params.shape_probs,
+                params.t_filter,
+                seq_len,
+                params.no_structure or bool(no_structure_override),
+                global_folding,
             )
+            current_lines.append(graph_header.rstrip("\n"))
 
-            gi_old = gi
-            gi = convert_rnashapes_output(
-                output, gi, params.max_shreps, graph_header,
-                win_size, seq_len, curr_t, params, current_lines,
-            )
+            gi = 0
 
-            # no (match) shape found at all for this window size -> dummy graph
-            if gi == gi_old + 1:
-                u_lines, gi = convert_seq_window("X", 1, 1, gi, graph_header)
+            # whole-sequence unstructured graph (-seq-graph-t)
+            if add_seq_graph_t:
+                u_lines, gi = convert_seq_window(seq, seq_len, 1, gi, graph_header)
                 current_lines.extend(u_lines)
 
-    close_group()
+            # fixed structure given via #FS/#S meta lines (LocARNA-style handling)
+            struct_meta_keys = [k for k in rec.meta if "#FS" in k or "#S" in k]
+            if struct_meta_keys and not params.no_structure and not no_structure_override:
+                tag = "#FS" if "#FS" in rec.meta else "#S"
+                shrep = [rec.meta[tag], "ENERGY", "0.00", "SHAPE", tag]
+                gi = convert_shape_window(
+                    [shrep], seq, seq_len, 1, gi, graph_header,
+                    params.cue, params.stacks, current_lines,
+                )
+                windows_used = []  # no shape folding if we have a fixed structure
+
+            # shape folding per window size
+            for w_idx, win_size in enumerate(windows_used):
+                curr_shift, curr_t = window_shift_level(
+                    params, win_size, level_lens, change_shape_level
+                )
+
+                prefetched = futures.pop((rec_i, w_idx), None)
+                if prefetched is not None:
+                    output = prefetched.result()
+                else:
+                    seq_fasta = _single_fasta(seq_id, seq)
+                    output = call_rnashapes(
+                        params, seq_fasta, win_size, curr_shift, curr_t, seq_len
+                    )
+
+                gi_old = gi
+                gi = convert_rnashapes_output(
+                    output, gi, params.max_shreps, graph_header,
+                    win_size, seq_len, curr_t, params, current_lines,
+                )
+
+                # no (match) shape found at all for this window size -> dummy graph
+                if gi == gi_old + 1:
+                    u_lines, gi = convert_seq_window("X", 1, 1, gi, graph_header)
+                    current_lines.extend(u_lines)
+
+        close_group()
+    finally:
+        if pool is not None:
+            pool.shutdown()
     log.info("gSpan (RNAshapes): wrote %d group file(s) to %s", len(written), out_dir)
     return written

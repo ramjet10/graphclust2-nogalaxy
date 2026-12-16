@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
@@ -502,19 +503,38 @@ def run_r2r_stage(
     params: R2RParams | None = None,
     *,
     force: bool = False,
+    jobs: int = 1,
 ) -> R2RStageResult:
     """Diagram every cluster in ``clusters`` into ``outdir`` (e.g.
     ``results/r2r/``); returns the aggregate result.  Per-cluster failures are
-    recorded, not raised."""
+    recorded, not raised.
+
+    ``jobs > 1`` diagrams up to ``jobs`` clusters concurrently (each writes
+    its own ``<name>.*`` files plus marker, and every work step is a
+    subprocess call); the result order matches ``clusters``.
+    """
     outdir = ensure_dir(Path(outdir))
     result = R2RStageResult(outdir=outdir)
-    for spec in clusters:
-        result.results.append(
-            run_r2r_for_cluster(
-                spec.cm, spec.member_fasta, outdir, spec.name, params,
-                force=force,
+    clusters = list(clusters)
+    if jobs > 1 and len(clusters) > 1:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [
+                pool.submit(
+                    run_r2r_for_cluster,
+                    spec.cm, spec.member_fasta, outdir, spec.name, params,
+                    force=force,
+                )
+                for spec in clusters
+            ]
+            result.results = [f.result() for f in futures]
+    else:
+        for spec in clusters:
+            result.results.append(
+                run_r2r_for_cluster(
+                    spec.cm, spec.member_fasta, outdir, spec.name, params,
+                    force=force,
+                )
             )
-        )
     log.info("r2r stage: %d cluster(s) diagrammed, %d failed",
              result.n_ok, result.n_failed)
     return result

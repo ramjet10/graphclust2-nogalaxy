@@ -1,7 +1,7 @@
 [workspace]
 name = "graphclust2"
-version = "1.0.0"
-description = "Standalone recreation of GraphClust-2 (Galaxy-free) with per-cluster R2R consensus diagrams"
+version = "1.1.0"
+description = "Standalone recreation of GraphClust-2 (Galaxy-free) with per-cluster R2R consensus diagrams and a GraphML relatedness network"
 authors = ["Josh"]
 channels = ["bioconda", "conda-forge"]
 platforms = ["linux-64"]

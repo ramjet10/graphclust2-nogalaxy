@@ -61,6 +61,11 @@ def main() -> None:
               help="Produce the RNA/cluster relatedness network "
                    "(OUTDIR/network/network.graphml, importable into "
                    "Cytoscape).")
+@click.option("--summary/--no-summary", "summary", default=True,
+              show_default=True,
+              help="Combine all R2R cluster diagrams into one A4-portrait "
+                   "sheet with a single shared legend "
+                   "(OUTDIR/summary/summary.svg).")
 @click.option("--jobs", type=int, default=1, show_default=True, metavar="N",
               help="Intra-stage parallelism per candidate cluster: LocARNA "
                    "subtree alignments, cmcalibrate CPUs, RNAshapes calls "
@@ -92,6 +97,7 @@ def run(
     r2r: bool,
     r2r_legend: bool,
     network: bool,
+    summary: bool,
     jobs: int,
     cluster_jobs: int,
     knn: int,
@@ -105,8 +111,8 @@ def run(
     Stages: preprocessing -> structure encoding -> gSpan -> NSPDK sparse
     vectors -> candidate clustering -> LocARNA/CMfinder/Infernal refinement
     per candidate cluster -> collection -> R2R consensus diagrams ->
-    relatedness network (GraphML).  Existing stage outputs are resumed
-    automatically (use --force to redo).
+    relatedness network (GraphML) -> one-page A4 summary sheet.  Existing
+    stage outputs are resumed automatically (use --force to redo).
     """
     setup_logging(verbose)
     params = PipelineParams(
@@ -115,6 +121,7 @@ def run(
         force=force,
         r2r=r2r,
         network=network,
+        summary=summary,
         jobs=jobs,
         cluster_jobs=cluster_jobs,
         knn=knn,
@@ -158,4 +165,6 @@ def run(
         click.echo(f" network          : {result.network.n_rna_nodes} RNA + "
                    f"{result.network.n_cluster_nodes} cluster nodes, "
                    f"{result.network.n_edges} edges -> {result.network.graphml}")
+    if result.summary is not None:
+        click.echo(f" summary sheet    : {result.summary}")
     click.echo("=" * 71)

@@ -70,6 +70,9 @@ Options:
   --network / --no-network
                           Produce the RNA/cluster relatedness network
                           (default: on)
+  --summary / --no-summary
+                          One-page A4 sheet combining all cluster diagrams
+                          with a single shared legend (default: on)
   --jobs N                Intra-stage parallelism per candidate cluster:
                           LocARNA subtree alignments, cmcalibrate CPUs,
                           RNAshapes calls, RNAfold threads (default: 1)
@@ -239,6 +242,19 @@ them directly for styling.
    the *NetworkAnalyzer* bundled layout, then filter membership edges out
    (Edge Filter on `edge_type == "candidate_link"`) to see the cluster-level
    relatedness alone.
+
+## Summary sheet (new feature)
+
+As the pipeline's final step it combines every final cluster's R2R diagram
+into a single **A4-portrait** sheet (`summary/summary.svg`, default on,
+`--no-summary` to disable). The sheet carries the run title, all structures
+fit-scaled into a grid (never upscaled, so small structures keep r2r's native
+letter size), full-width rows for long linear structures, and **one shared
+colour legend** at the bottom — the very block `--r2r-legend` appends to the
+individual diagrams, so the sheet explains them exactly. The result is a
+self-contained, pure-ASCII SVG: every structure is an inline `<g>` group with
+namespaced element ids (no duplicate ids, no external references), so it
+opens in any vector editor for further rearranging or printing.
 
 ## Development
 

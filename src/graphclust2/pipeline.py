@@ -75,6 +75,7 @@ from .stages.premlocarna import run_pre_mlocarna
 from .stages.preprocess import PreprocessParams, PreprocessResult, run_preprocess
 from .stages.r2r import R2RClusterSpec, R2RParams, R2RStageResult, run_r2r_stage
 from .stages.rnafold import RNAfoldParams, run_rnafold
+from .stages.summary import run_summary_stage
 from .utils import ensure_dir, log
 
 __all__ = [
@@ -112,6 +113,7 @@ class PipelineParams:
     force: bool = False
     r2r: bool = True  # produce per-final-cluster r2r consensus diagrams
     network: bool = True  # produce the RNA/cluster relatedness network
+    summary: bool = True  # one-page A4 sheet combining all cluster diagrams
     jobs: int = 1  # intra-stage parallelism: LocARNA subtree alignments,
                    # cmcalibrate cpu count, RNAshapes calls (rnashapes
                    # flavor), RNAfold threads, r2r is NOT covered here
@@ -166,6 +168,7 @@ class PipelineResult:
     final_collection: CollectResult | None = None
     r2r: R2RStageResult | None = None
     network: NetworkResult | None = None
+    summary: Path | None = None
     n_final_clusters: int = 0
     stop_reason: str = ""
 
@@ -414,6 +417,22 @@ def run_pipeline(
             )
         else:
             log.info("network: no final clusters — skipping diagram")
+
+    # ---- stage 8: one-page A4 summary of all cluster diagrams -------------
+    if params.summary:
+        diagrams = []
+        if result.r2r is not None:
+            diagrams = [(r.name, r.diagram) for r in result.r2r.results
+                        if r.ok and r.diagram is not None]
+        if diagrams:
+            result.summary = run_summary_stage(
+                diagrams, outdir / "summary", params.r2r_params,
+                title=f"{Path(input_fasta).stem} — {len(diagrams)} final "
+                      f"cluster(s)",
+                force=force,
+            )
+        else:
+            log.info("summary: no r2r diagrams — skipping summary sheet")
 
     log.info(
         "pipeline done: %d round(s), %s",

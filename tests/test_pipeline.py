@@ -13,6 +13,7 @@ import bz2
 import shutil
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -456,6 +457,15 @@ def test_pipeline_end_to_end(rf00005_fasta, tmp_path):
         if d.get("node_type") == "cluster" and d.get("r2r_svg"):
             assert Path(d["r2r_svg"]).exists()
 
+    # one-page A4 summary sheet combining every diagram, single legend
+    assert result.summary is not None and result.summary.exists()
+    sheet = result.summary.read_text()
+    assert result.summary.name == "summary.svg"
+    assert sheet.count('id="graphclust2-legend"') == 1
+    for svg in svgs:
+        assert f'id="{svg.stem}"' in sheet  # every structure embedded
+    ET.fromstring(sheet)
+
 
 @requires_all_tools
 def test_pipeline_resume(rf00005_fasta, tmp_path):
@@ -477,3 +487,8 @@ def test_pipeline_resume(rf00005_fasta, tmp_path):
     assert second.network.graphml.exists()
     assert second.network.n_rna_nodes == first.network.n_rna_nodes
     assert second.network.n_edges == first.network.n_edges
+    # summary sheet resumed from its marker too (rebuilt on resume runs even
+    # though every r2r diagram is skipped)
+    assert second.summary is not None and second.summary.exists()
+    assert second.summary.read_text().count(
+        'id="graphclust2-legend"') == 1

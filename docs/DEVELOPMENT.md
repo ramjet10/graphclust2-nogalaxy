@@ -756,4 +756,25 @@ to the pre-legend renders, legend appended below each (two narrow diagrams
 also widened to fit); all verified byte-for-byte plus visually via
 rsvg-convert previews. Released as v1.2.0.
 
+**Session-8 feature (one-page A4 summary sheet, v1.3.0):** the pipeline's
+final step combines every final cluster's R2R diagram into a single
+A4-portrait sheet (`summary/summary.svg`, default on, `--summary/--no-summary`;
+`PipelineParams.summary`, `PipelineResult.summary`, `.summary.done` resume
+marker like the other stages). `stages/summary.py` is pure SVG
+post-processing: each diagram's body is inlined as a `<g id="<name>">` group
+with its element ids namespaced (`<name>-text1000` & co — r2r numbers ids per
+file, so they would collide on a shared canvas), fit-scaled into a uniform
+grid (never upscaled past 1, so small structures keep r2r's native letter
+size), with full-width rows for aspect-ratio-≥4 linear structures and a
+white A4 background. The sheet's single legend is the *same* block
+`add_legend` appends per diagram — `r2r.py`'s private legend builder was
+exposed as `build_legend(params, tx, ty)` so there is one source of truth —
+placed at the bottom via its transform. Titles/labels stay pure ASCII via
+XML numeric entities (em dash in the run title → `&#8212;`). No external
+tools or references; the sheet opens in any vector editor. 9 unit tests in
+`tests/test_summary.py` + summary assertions in the pipeline end-to-end and
+resume tests (full suite **239 passing**). The 8 MqsRNA diagrams were
+combined into a preview sheet and checked visually via rsvg-convert before
+the release; the real sheet ships with the MqsRNA results directory.
+
 

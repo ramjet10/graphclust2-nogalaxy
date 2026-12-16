@@ -76,6 +76,7 @@ __all__ = [
     "compute_consensus",
     "render",
     "add_legend",
+    "build_legend",
     "run_r2r_for_cluster",
     "run_r2r_stage",
 ]
@@ -564,6 +565,28 @@ def _build_legend_svg(params: R2RParams) -> tuple[list[str], float, float]:
     return els, y + _LEGEND_MARGIN, max_w
 
 
+def build_legend(params: R2RParams | None = None, tx: float = 0.0,
+                 ty: float = 0.0) -> tuple[str, float, float]:
+    """The legend as a complete ``<g id="graphclust2-legend">`` block placed
+    at ``(tx, ty)``, plus its ``(height, width)`` in user units.
+
+    Shared by :func:`add_legend` and the summary sheet (``stages/summary.py``)
+    so the per-diagram legend and the sheet's single legend are identical
+    apart from placement.
+    """
+    params = params or R2RParams()
+    els, h, w = _build_legend_svg(params)
+    block = (
+        f'<g id="{_LEGEND_ID}" '
+        f'transform="translate({_legend_num(tx)} {_legend_num(ty)})" '
+        f'font-family="{_LEGEND_FONT}" '
+        f'font-size="{_legend_num(_LEGEND_FONT_SIZE)}">\n'
+        + "\n".join(els)
+        + "\n</g>\n"
+    )
+    return block, h, w
+
+
 def add_legend(svg_path: Path | str, params: R2RParams | None = None) -> Path:
     """Append a pipeline-generated colour legend to a rendered R2R SVG.
 
@@ -604,7 +627,8 @@ def add_legend(svg_path: Path | str, params: R2RParams | None = None) -> Path:
         )
     width, height = float(wm.group(1)), float(hm.group(1))
 
-    els, legend_h, legend_w = _build_legend_svg(params)
+    legend, legend_h, legend_w = build_legend(
+        params, _LEGEND_MARGIN, height + _LEGEND_GAP)
     new_width = max(width, 2 * _LEGEND_MARGIN + legend_w)
     new_height = height + _LEGEND_GAP + legend_h
 
@@ -616,15 +640,6 @@ def add_legend(svg_path: Path | str, params: R2RParams | None = None) -> Path:
                           f'width="{_legend_num(new_width)}"', new_root)
     text = text[:root.start()] + new_root + text[root.end():]
 
-    legend = (
-        f'<g id="{_LEGEND_ID}" '
-        f'transform="translate({_legend_num(_LEGEND_MARGIN)} '
-        f'{_legend_num(height + _LEGEND_GAP)})" '
-        f'font-family="{_LEGEND_FONT}" '
-        f'font-size="{_legend_num(_LEGEND_FONT_SIZE)}">\n'
-        + "\n".join(els)
-        + "\n</g>\n"
-    )
     end = text.rfind("</svg>")
     if end == -1:
         raise ValueError(f"add_legend: {svg_path.name} has no closing </svg>")

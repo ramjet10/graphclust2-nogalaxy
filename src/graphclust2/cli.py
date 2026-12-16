@@ -51,6 +51,11 @@ def main() -> None:
 @click.option("--r2r/--no-r2r", "r2r", default=True, show_default=True,
               help="Produce per-final-cluster R2R consensus diagrams "
                    "(OUTDIR/r2r/*.svg).")
+@click.option("--r2r-legend/--no-r2r-legend", "r2r_legend", default=False,
+              show_default=True,
+              help="Append a pipeline-generated colour legend to each R2R "
+                   "SVG (identity / presence / covariation channels, "
+                   "SVG output only).")
 @click.option("--network/--no-network", "network", default=True,
               show_default=True,
               help="Produce the RNA/cluster relatedness network "
@@ -85,6 +90,7 @@ def run(
     flavor: str,
     force: bool,
     r2r: bool,
+    r2r_legend: bool,
     network: bool,
     jobs: int,
     cluster_jobs: int,
@@ -119,6 +125,7 @@ def run(
         params.preprocess.win_shift = win_shift
     if gap_value is not None:
         params.cmfinder_gap_value = gap_value
+    params.r2r_params.add_legend = r2r_legend
 
     try:
         result = run_pipeline(input_fasta, outdir, params)

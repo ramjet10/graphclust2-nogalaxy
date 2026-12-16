@@ -75,6 +75,7 @@ __all__ = [
     "build_alignment",
     "compute_consensus",
     "render",
+    "add_legend",
     "run_r2r_for_cluster",
     "run_r2r_stage",
 ]
@@ -125,6 +126,11 @@ class R2RParams:
     output_format: str = "svg"
     disable_usage_warning: bool = True
     make_png: bool = False
+
+    # append a pipeline-generated colour legend to each rendered SVG (see
+    # :func:`add_legend`); the legend's levels/thresholds are derived from
+    # identity_thresholds / present_thresholds above.  SVG output only.
+    add_legend: bool = False
 
     # When r2r's renderer refuses a consensus because deleting a non-conserved
     # column would break a conserved pair (the manual's "Common error: 'One or
@@ -412,6 +418,226 @@ def _make_png(svg: Path) -> Path | None:
 
 
 # ---------------------------------------------------------------------------
+# optional colour legend (SVG post-processing, R2RParams.add_legend)
+# ---------------------------------------------------------------------------
+
+# R2R itself has no legend output (its manual ships a separate hand-imported
+# piece of artwork, generic-annotations/generic-annotations.svg).  The
+# constants below replicate the primitives R2R actually renders, verified
+# empirically against the MqsRNA cluster diagrams (253 presence circles, 570
+# identity letters and 111 pair-shading boxes across 8 clusters — zero
+# geometry variation) and against the R2R 1.0.7 manual's default drawing
+# parameters:
+#
+#   * identity letters, conservation levels 1/2/3 (weighted-identity
+#     thresholds, default 97/90/75%)  -> #d90000 / #000000 / #807b88
+#   * presence circles at variable columns, levels 1/2/3/4 (weighted-presence
+#     thresholds, default 97/90/75/50%)  -> red / black / gray / white;
+#     circle = two-arc path, radius 2.5575, stroke #000000 at width 0.72
+#   * pair-shading boxes behind base pairs, cov_SS_cons 0/1/2  -> pink /
+#     blue / green (manual defaults rgb:255,216,216 / rgb:200,216,255 /
+#     rgb:215,239,197 = no mutations observed / compatible / covariation)
+_LEGEND_FONT = "Bitstream Vera Sans"
+_LEGEND_FONT_SIZE = 7.5  # the structures' own nucleotide-letter font size
+_LEVEL_COLORS = ("#d90000", "#000000", "#807b88", "#ffffff")
+_CIRCLE_RADIUS = 2.5575
+_CIRCLE_STROKE_WIDTH = 0.72
+_BOX_WIDTH = 18.075  # R2R's covariation box for a horizontal pair
+_BOX_HEIGHT = 5.385
+_COV_COLORS = ("#ffd8d8", "#c8d8fa", "#d7efc5")
+_COV_LABELS = ("no mutations observed", "compatible mutations", "covariation")
+_LEGEND_ID = "graphclust2-legend"
+_LINE_HEIGHT = 11.5
+_CHAR_WIDTH = 0.52  # rough Bitstream Vera Sans advance width, in em
+_LEGEND_MARGIN = 4.0
+_LEGEND_GAP = 10.0  # clear space between the structure and the legend
+
+
+def _legend_num(x: float) -> str:
+    """Format a coordinate the way r2r does: at most 4 decimals, trailing
+    zeros stripped."""
+    s = f"{x:.4f}".rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
+def _legend_pct(t: float) -> str:
+    """A conservation threshold like 0.97 -> the XML label ``&#8805;97%``
+    (≥97%); numeric entity so the file stays pure ASCII like r2r's own."""
+    return f"&#8805;{t * 100:g}%"
+
+
+def _build_legend_svg(params: R2RParams) -> tuple[list[str], float, float]:
+    """Lay out the legend fragment; returns ``(elements, height, width)``.
+
+    The elements live in legend-local coordinates (the caller translates the
+    wrapping ``<g>`` into place).  Three sections — identity letters,
+    presence circles, pair-shading boxes — each with a header line; the
+    covariation items stack vertically to stay readable.  Every symbol
+    replicates the corresponding R2R primitive (letters at the structure's
+    font and level colours, circles at R2R's radius/stroke, boxes at R2R's
+    dimensions and fills) and every piece of text uses
+    ``_LEGEND_FONT_SIZE``, so the whole block can be restyled uniformly in a
+    vector editor afterwards.
+    """
+    els: list[str] = []
+
+    def txt(x: float, y: float, s: str, fill: str = "#000000") -> None:
+        els.append(
+            f'<text x="{_legend_num(x)}" y="{_legend_num(y)}" '
+            f'fill="{fill}">{s}</text>'
+        )
+
+    def text_w(s: str) -> float:
+        # measure the *rendered* width: numeric character references like
+        # &#8805; (>=) are one glyph, not six characters
+        display = re.sub(r"&#[0-9]+;", "x", s)
+        return len(display) * _CHAR_WIDTH * _LEGEND_FONT_SIZE
+
+    max_w = 0.0
+    y = _LINE_HEIGHT
+
+    # -- section 1: nucleotide identity (the coloured letters) ------------
+    header = "Sequence identity (weighted conservation)"
+    txt(0.0, y, header)
+    max_w = max(max_w, text_w(header))
+    y += _LINE_HEIGHT
+    x = 6.0
+    for i, t in enumerate(params.identity_thresholds):
+        color = _LEVEL_COLORS[i % len(_LEVEL_COLORS)]
+        letter = "AUGC"[i % 4]
+        txt(x, y, letter, fill=color)
+        x += 0.75 * _LEGEND_FONT_SIZE + 2.0  # uppercase advance + gap
+        lbl = _legend_pct(t)
+        txt(x, y, lbl)
+        x += text_w(lbl) + 9.0
+    max_w = max(max_w, x)
+    y += _LINE_HEIGHT + 3.0
+
+    # -- section 2: nucleotide presence (circles at variable columns) -----
+    header = "Nucleotide presence at variable columns"
+    txt(0.0, y, header)
+    max_w = max(max_w, text_w(header))
+    y += _LINE_HEIGHT
+    x = 6.0
+    r = _CIRCLE_RADIUS
+    for i, t in enumerate(params.present_thresholds):
+        color = _LEVEL_COLORS[i % len(_LEVEL_COLORS)]
+        cx = x + r
+        cy = y - 2.6  # optical centre of the letters on this baseline
+        els.append(
+            f'<path fill="{color}" stroke="#000000" '
+            f'stroke-width="{_CIRCLE_STROKE_WIDTH}" stroke-linecap="butt" '
+            f'stroke-linejoin="miter" '
+            f'd="M {_legend_num(cx + r)} {_legend_num(cy)} '
+            f'A {_legend_num(r)},{_legend_num(r)} 0 0,1 '
+            f'{_legend_num(cx - r)},{_legend_num(cy)}'
+            f'A {_legend_num(r)},{_legend_num(r)} 0 0,1 '
+            f'{_legend_num(cx + r)},{_legend_num(cy)}Z"/>'
+        )
+        x = cx + r
+        lbl = _legend_pct(t)
+        txt(x + 2.0, y, lbl)
+        x += 2.0 + text_w(lbl) + 9.0
+    max_w = max(max_w, x)
+    y += _LINE_HEIGHT + 3.0
+
+    # -- section 3: base-pair covariation shading (the boxes) -------------
+    header = "Base-pair covariation shading"
+    txt(0.0, y, header)
+    max_w = max(max_w, text_w(header))
+    y += _LINE_HEIGHT
+    for color, lbl in zip(_COV_COLORS, _COV_LABELS):
+        x = 6.0
+        y0 = y - 2.6 - _BOX_HEIGHT / 2
+        els.append(
+            f'<path fill="{color}" stroke="none" '
+            f'd="M {_legend_num(x)} {_legend_num(y0)} '
+            f'L {_legend_num(x)},{_legend_num(y0)}'
+            f'L {_legend_num(x + _BOX_WIDTH)},{_legend_num(y0)}'
+            f'L {_legend_num(x + _BOX_WIDTH)},{_legend_num(y0 + _BOX_HEIGHT)}'
+            f'L {_legend_num(x)},{_legend_num(y0 + _BOX_HEIGHT)}Z"/>'
+        )
+        txt(x + _BOX_WIDTH + 2.0, y, lbl)
+        max_w = max(max_w, x + _BOX_WIDTH + 2.0 + text_w(lbl))
+        y += _LINE_HEIGHT
+
+    return els, y + _LEGEND_MARGIN, max_w
+
+
+def add_legend(svg_path: Path | str, params: R2RParams | None = None) -> Path:
+    """Append a pipeline-generated colour legend to a rendered R2R SVG.
+
+    Grows the SVG canvas downward (and sideways if the legend is wider than
+    the diagram) and appends a ``<g id="graphclust2-legend">`` block
+    explaining the diagram's three annotation channels — identity letters,
+    presence circles and covariation boxes — with example symbols that
+    replicate R2R's own primitives exactly (same font and font size as the
+    structure's letters, same circle radius/stroke, same box dimensions and
+    fills), so the legend matches the diagram and can still be fine-tuned in
+    a vector editor.  The level thresholds come from ``params``, so a
+    non-default ``--GSC-weighted-consensus`` run gets an accurate legend.
+
+    The structure itself is left byte-identical; a diagram that already
+    carries a legend is returned unchanged.  Non-SVG input raises
+    :class:`ValueError`.
+    """
+    params = params or R2RParams()
+    svg_path = Path(svg_path)
+    if svg_path.suffix.lower() != ".svg":
+        raise ValueError(
+            f"add_legend: legend post-processing needs an SVG diagram, got "
+            f"{svg_path.name!r}"
+        )
+    text = svg_path.read_text()
+    if f'id="{_LEGEND_ID}"' in text:
+        log.debug("legend already present in %s — leaving as is", svg_path.name)
+        return svg_path
+
+    root = re.search(r"<svg\b[^>]*>", text, re.DOTALL)
+    if root is None:
+        raise ValueError(f"add_legend: {svg_path.name} has no <svg> root")
+    wm = re.search(r'\bwidth="([\d.]+)"', root.group(0))
+    hm = re.search(r'\bheight="([\d.]+)"', root.group(0))
+    if wm is None or hm is None:
+        raise ValueError(
+            f"add_legend: {svg_path.name}: <svg> root has no width/height"
+        )
+    width, height = float(wm.group(1)), float(hm.group(1))
+
+    els, legend_h, legend_w = _build_legend_svg(params)
+    new_width = max(width, 2 * _LEGEND_MARGIN + legend_w)
+    new_height = height + _LEGEND_GAP + legend_h
+
+    new_root = root.group(0)
+    new_root = re.sub(r'\bheight="[\d.]+"',
+                      f'height="{_legend_num(new_height)}"', new_root)
+    if new_width != width:
+        new_root = re.sub(r'\bwidth="[\d.]+"',
+                          f'width="{_legend_num(new_width)}"', new_root)
+    text = text[:root.start()] + new_root + text[root.end():]
+
+    legend = (
+        f'<g id="{_LEGEND_ID}" '
+        f'transform="translate({_legend_num(_LEGEND_MARGIN)} '
+        f'{_legend_num(height + _LEGEND_GAP)})" '
+        f'font-family="{_LEGEND_FONT}" '
+        f'font-size="{_legend_num(_LEGEND_FONT_SIZE)}">\n'
+        + "\n".join(els)
+        + "\n</g>\n"
+    )
+    end = text.rfind("</svg>")
+    if end == -1:
+        raise ValueError(f"add_legend: {svg_path.name} has no closing </svg>")
+    text = text[:end] + legend + text[end:]
+
+    svg_path.write_text(text)
+    log.debug("appended colour legend to %s (canvas %.2f x %.2f -> "
+              "%.2f x %.2f)", svg_path.name, width, height,
+              new_width, new_height)
+    return svg_path
+
+
+# ---------------------------------------------------------------------------
 # orchestration
 # ---------------------------------------------------------------------------
 
@@ -489,6 +715,12 @@ def run_r2r_for_cluster(
                      "with '%s'", name, _AUTO_BREAK_PAIRS_GF)
             _enable_auto_break_pairs(cons)
             render(cons, diagram, params)
+        if params.add_legend:
+            if ext == "svg":
+                add_legend(diagram, params)
+            else:
+                log.warning("add_legend=True but output_format=%r — the colour "
+                            "legend only supports SVG output; skipping", ext)
         png = _make_png(diagram) if params.make_png else None
         marker.write_text(f"members={n_members}\n")
         return R2RClusterResult(

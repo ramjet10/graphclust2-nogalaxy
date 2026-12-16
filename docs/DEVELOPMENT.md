@@ -722,4 +722,33 @@ and putting any flag before the mode token breaks r2r's mode detection
 2 argv tests updated to pin the positions; all 8 MqsRNA diagrams regenerated
 clean (full suite 223 passing).
 
+**Session-7 feature (R2R colour legend, v1.2.0):** the cluster diagrams carry
+three annotation channels (identity letters, presence circles at variable
+columns, base-pair covariation shading) but nothing explained them — the R2R
+manual ships only a hand-imported artwork piece (`generic-annotations.svg`),
+no generated legend. Added an opt-in, pipeline-generated legend:
+`R2RParams.add_legend` (default False) + `add_legend()` post-processor in
+`stages/r2r.py`, hooked into `run_r2r_for_cluster` after render (incl. the
+autoBreakPairs retry) and before `_make_png`, so PNGs include the legend;
+SVG-only (PDF warns and skips). CLI: `--r2r-legend/--no-r2r-legend` →
+`params.r2r_params.add_legend`.
+
+Ground truth was empirical, not guessed: the colours/geometry were extracted
+from the 8 MqsRNA cluster SVGs (570 identity letters, 253 presence circles,
+111 covariation boxes across the clusters — zero geometry variation) and
+cross-checked against the R2R 1.0.7 manual's default drawing parameters
+(`pairShadingColors` rgb:255,216,216 / rgb:200,216,255 / rgb:215,239,197 =
+no mutations observed / compatible mutations / covariation; identity levels
+at 97/90/75%, presence at 97/90/75/50%). The legend replicates the rendered
+primitives exactly — letters at the structures' font (Bitstream Vera Sans
+7.5) and level colours (#d90000/#000000/#807b88), circles at R2R's radius
+(2.5575) and stroke (0.72), boxes at R2R's horizontal-pair dimensions
+(18.075×5.385) — and its level labels derive from the configured thresholds,
+so a non-default `--GSC-weighted-consensus` run still gets an accurate
+legend. The structure is left byte-identical; the legend is appended as its
+own `<g id="graphclust2-legend">` below the diagram (canvas grown downward,
+and sideways if needed), one uniform font size throughout, and the whole
+block can be re-styled in a vector editor. Idempotent; non-SVG input raises
+`ValueError`. 6 unit + 1 integration tests added (full suite **230 passing**).
+
 

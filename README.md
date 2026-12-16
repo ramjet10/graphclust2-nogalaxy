@@ -64,6 +64,9 @@ Options:
                           suboptimals
   --force                 Redo every stage, ignoring resume markers
   --r2r / --no-r2r        Produce per-cluster R2R diagrams (default: on)
+  --r2r-legend / --no-r2r-legend
+                          Append a colour legend to each R2R SVG
+                          (default: off; SVG output only)
   --network / --no-network
                           Produce the RNA/cluster relatedness network
                           (default: on)
@@ -184,6 +187,16 @@ After the final round, each final cluster is diagrammed with
 
 This replaces the original GraphClust-2 web workflow's "top 5 RNAs"
 diagramming with a diagram of the *whole* final cluster.
+
+With `--r2r-legend`, the pipeline appends a generated colour legend to each
+SVG (opt-in, SVG output only): one block below the structure explaining the
+three annotation channels — identity letters (weighted-conservation levels),
+presence circles at variable columns, and base-pair covariation shading —
+with example symbols that replicate R2R's own primitives exactly (same font
+and size, circle radius/stroke, box dimensions and fills) and level labels
+derived from the configured thresholds. The structure itself is untouched and
+the legend sits in its own `<g id="graphclust2-legend">` group, so it can be
+re-styled wholesale in a vector editor.
 
 ## Relatedness network (new feature)
 

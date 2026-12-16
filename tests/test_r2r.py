@@ -19,9 +19,11 @@ cmalign.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -30,6 +32,7 @@ from graphclust2.stages import r2r as r2r_mod
 from graphclust2.stages.r2r import (
     R2RClusterSpec,
     R2RParams,
+    add_legend,
     build_alignment,
     compute_consensus,
     render,
@@ -403,6 +406,98 @@ def test_render_retry_can_be_disabled(tmp_path, monkeypatch):
     assert calls["render"] == 1
 
 
+# --------------------------------------------- colour legend post-processing
+
+_MIN_SVG = """\
+<svg
+   xmlns="http://www.w3.org/2000/svg"
+   version="1.0"
+   width="400"
+   height="60"
+   id="svg2403"
+   xml:space="preserve">
+<text x="0" y="10">
+  <tspan x="0" y="10" fill="#d90000" font-family="Bitstream Vera Sans" font-size="7.5">A</tspan>
+</text>
+</svg>
+"""
+
+
+def _svg_root(text: str) -> str:
+    """The ``<svg ...>`` root tag itself."""
+    return text[:text.index(">") + 1]
+
+
+def _svg_body(text: str) -> str:
+    """Everything between the root tag and ``</svg>`` — the diagram itself."""
+    start = text.index(">", text.index("<svg")) + 1
+    return text[start:text.rindex("</svg>")]
+
+
+def test_add_legend_appends_group_and_grows_canvas(tmp_path):
+    p = tmp_path / "1.svg"
+    p.write_text(_MIN_SVG)
+    out = add_legend(p, R2RParams())
+    assert out == p
+    text = p.read_text()
+    # the diagram's own content is byte-identical — the legend is appended
+    # right before </svg>, only the root tag changes (taller canvas)
+    assert _svg_body(text).startswith(_svg_body(_MIN_SVG))
+    old_root, new_root = _svg_root(_MIN_SVG), _svg_root(text)
+    h_new = float(re.search(r'height="([\d.]+)"', new_root).group(1))
+    assert h_new > float(re.search(r'height="([\d.]+)"', old_root).group(1))
+    assert 'width="400"' in new_root  # legend fits, width untouched
+    # the legend carries every channel's colours, at one font size
+    legend = text[text.index('id="graphclust2-legend"'):]
+    for color in ("#d90000", "#807b88", "#ffffff",
+                  "#ffd8d8", "#c8d8fa", "#d7efc5"):
+        assert color in legend
+    assert legend.rstrip().endswith("</svg>")
+    ET.fromstring(text)  # the annotated diagram is still well-formed XML
+
+
+def test_add_legend_idempotent(tmp_path):
+    p = tmp_path / "1.svg"
+    p.write_text(_MIN_SVG)
+    add_legend(p)
+    first = p.read_text()
+    add_legend(p)
+    assert p.read_text() == first  # a diagram that already has one is kept
+
+
+def test_add_legend_widens_narrow_canvas(tmp_path):
+    p = tmp_path / "narrow.svg"
+    p.write_text(_MIN_SVG.replace('width="400"', 'width="50"'))
+    add_legend(p)
+    root = _svg_root(p.read_text())
+    assert float(re.search(r'width="([\d.]+)"', root).group(1)) > 50
+
+
+def test_add_legend_thresholds_from_params(tmp_path):
+    p = tmp_path / "custom.svg"
+    p.write_text(_MIN_SVG)
+    params = R2RParams(identity_thresholds=(0.95,),
+                       present_thresholds=(0.9, 0.8, 0.7, 0.4))
+    add_legend(p, params)
+    text = p.read_text()
+    legend = text[text.index('id="graphclust2-legend"'):]
+    for pct in ("&#8805;95%", "&#8805;90%", "&#8805;80%", "&#8805;70%",
+                "&#8805;40%"):
+        assert pct in legend
+    assert "&#8805;97%" not in legend  # the defaults are gone
+
+
+def test_add_legend_rejects_non_svg(tmp_path):
+    p = tmp_path / "diagram.pdf"
+    p.write_bytes(b"%PDF-1.4\n")
+    with pytest.raises(ValueError):
+        add_legend(p)
+
+
+def test_add_legend_off_by_default():
+    assert R2RParams().add_legend is False
+
+
 # ------------------------------------------------- integration (real tools)
 
 @requires_tools
@@ -478,6 +573,24 @@ def test_pdf_output_format(tmp_path, cm, member_fasta):
     assert res.ok, res.error
     assert res.diagram.name == "1.pdf"
     assert res.diagram.read_bytes().startswith(b"%PDF")
+
+
+@requires_tools
+def test_end_to_end_with_legend(tmp_path, cm, member_fasta):
+    """The default render carries no legend; add_legend post-processes the
+    rendered SVG in place (well-formed XML, legend appended)."""
+    plain = run_r2r_for_cluster(cm, member_fasta, tmp_path / "plain", "1")
+    assert plain.ok, plain.error
+    assert "graphclust2-legend" not in plain.diagram.read_text()
+
+    res = run_r2r_for_cluster(
+        cm, member_fasta, tmp_path / "r2r", "1",
+        R2RParams(add_legend=True),
+    )
+    assert res.ok, res.error
+    svg = res.diagram.read_text()
+    assert 'id="graphclust2-legend"' in svg
+    ET.fromstring(svg)
 
 
 @requires_tools

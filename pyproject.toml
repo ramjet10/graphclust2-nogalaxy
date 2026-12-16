@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphclust2"
-version = "1.5.0"
+version = "1.5.1"
 description = "Standalone recreation of GraphClust-2 (Galaxy-free) with per-cluster R2R consensus diagrams and a GraphML relatedness network"
 readme = "README.md"
 license = "GPL-3.0-or-later"

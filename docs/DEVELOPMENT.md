@@ -707,4 +707,19 @@ overlapping windows, e.g. SEQ625 with 3). 2 regression tests; network
 regenerated for the MqsRNA run (all 1602 nodes carry orig_id/location now).
 223 tests passing.
 
+**Session-6 follow-up fix 2 (r2r `--disable-usage-warning` ignored):** the R2R
+disclaimer ("WARNING: R2R is not intended to evaluate evidence for
+covariation…") was being drawn into every cluster SVG even though the pipeline
+passes `--disable-usage-warning` (default on). Root cause: **r2r's parser stops
+reading options at the first positional argument**, so the trailing flag in
+`render()`'s command (`r2r in.sto out.svg --disable-usage-warning`) was
+silently ignored. Verified empirically: flag-before-positionals → clean SVG;
+flag-trailing → disclaimer embedded. Fix: emit the flag before the positional
+args in `render()`. NB `compute_consensus()` must keep the flag trailing (and
+after `--GSC-weighted-consensus`): consensus mode never prints the warning,
+and putting any flag before the mode token breaks r2r's mode detection
+("FATAL: Alignment file --disable-usage-warning could not be opened").
+2 argv tests updated to pin the positions; all 8 MqsRNA diagrams regenerated
+clean (full suite 223 passing).
+
 

@@ -329,6 +329,10 @@ def compute_consensus(
     aln_sto, out_sto = Path(aln_sto), Path(out_sto)
     ensure_dir(out_sto.parent)
 
+    # NB: unlike render(), consensus mode never prints the usage warning, and
+    # its parser requires --GSC-weighted-consensus as the first token; the
+    # flag (a no-op here) stays trailing for consistency with the original
+    # bioconda-tested invocation.
     cmd = ["r2r", "--GSC-weighted-consensus", str(aln_sto), str(out_sto)]
     cmd += params.consensus_args()
     if params.disable_usage_warning:
@@ -354,9 +358,14 @@ def render(
     cons_sto, out_path = Path(cons_sto), Path(out_path)
     ensure_dir(out_path.parent)
 
-    cmd = ["r2r", str(cons_sto), str(out_path)]
+    # NB: --disable-usage-warning must come BEFORE the positional args —
+    # r2r's parser stops reading options at the first positional, so a
+    # trailing flag is silently ignored and the disclaimer text gets
+    # embedded into the rendered diagram.
+    cmd = ["r2r"]
     if params.disable_usage_warning:
         cmd.append("--disable-usage-warning")
+    cmd += [str(cons_sto), str(out_path)]
 
     result = run_cmd(cmd, capture=True)
     if result.stderr:

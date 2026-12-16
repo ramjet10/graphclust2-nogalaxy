@@ -174,7 +174,10 @@ def test_compute_consensus_argv(tmp_path, monkeypatch):
     assert cmd[4:14] == [
         "3", "0.97", "0.9", "0.75", "4", "0.97", "0.9", "0.75", "0.5", "0.1",
     ]
-    assert "--disable-usage-warning" in cmd
+    # consensus mode never prints the usage warning; the flag (a no-op) stays
+    # trailing — it must NOT precede --GSC-weighted-consensus, which breaks
+    # r2r's mode detection
+    assert cmd[-1] == "--disable-usage-warning"
 
     calls.clear()
     compute_consensus(
@@ -194,8 +197,12 @@ def test_render_argv(tmp_path, monkeypatch):
     monkeypatch.setattr(r2r_mod, "run_cmd", fake_run)
     render("cons.sto", tmp_path / "d.svg")
     cmd = calls[0]
-    assert cmd[:3] == ["r2r", "cons.sto", str(tmp_path / "d.svg")]
-    assert "--disable-usage-warning" in cmd
+    # flag BEFORE the positional args — a trailing --disable-usage-warning is
+    # ignored by r2r's parser and the disclaimer text ends up drawn in the
+    # SVG (regression: MqsRNA run, 2026-12-16)
+    assert cmd[:4] == [
+        "r2r", "--disable-usage-warning", "cons.sto", str(tmp_path / "d.svg"),
+    ]
 
 
 def test_invalid_output_format(tmp_path):

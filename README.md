@@ -281,6 +281,20 @@ translate group below it and the canvas grows downward, so the structure
 markup stays byte-identical. The summary sheet inherits the captions through
 the embedded bodies.
 
+## Portable fonts
+
+Every font the pipeline writes — sheet title, cluster captions, colour legends
+— and the r2r bodies embedded in the summary sheet name **DejaVu Sans**: the
+de-facto standard Linux sans (preinstalled on essentially every distribution)
+and the direct metric-compatible successor of the Bitstream Vera Sans that r2r
+itself draws into the structures, so the SVGs open with the intended font in
+Linux viewers and vector editors instead of falling back. Render comparisons
+show the swap is pixel-identical for every glyph used (structure letters,
+digits, `>=`, `%`); the only difference is a ~0.5 pt dash advance in large
+title text. r2r positions each glyph at absolute coordinates, so the family
+swap touches no geometry — only the `font-family` attribute (legacy Vera
+references are retargeted in place, idempotently).
+
 ## Development
 
 ```sh

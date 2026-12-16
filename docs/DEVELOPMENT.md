@@ -800,4 +800,27 @@ assertions in the pipeline end-to-end/resume tests (full suite **255
 passing**). The 8 MqsRNA diagrams were captioned and the summary sheet
 rebuilt through the resume path and checked visually. Released as v1.4.0.
 
+**Session-10 feature (portable font, v1.5.0):** every font the pipeline
+writes — sheet title, captions, colour legends — and the r2r bodies embedded
+in the summary sheet now name **DejaVu Sans** instead of the Bitstream Vera
+Sans r2r hardcodes: the de-facto standard Linux sans, the direct
+metric-compatible successor of Vera, preinstalled on essentially every
+distribution and listed by vector editors (the Vera family is not always
+installed, so SVGs could fall back to an unintended font). New
+`stages/fonts.py` holds the single constant plus `retarget_fonts()`, which
+swaps legacy `font-family` references in place and is idempotent; applied to
+the legend (`r2r._LEGEND_FONT`), the caption group, the sheet chrome, and —
+as a safety net for `--no-captions` runs — every embedded body in
+`_structure_body`, while the always-on captions stage retargets the diagrams
+themselves. The swap cannot reflow anything: r2r positions each glyph at
+absolute coordinates, so only the `font-family` attribute changes. Verified
+by rendering the pre/post SVGs with rsvg-convert and pixel-diffing: the
+cluster diagrams are pixel-identical (0 differing pixels), the sheet differs
+in 8 pixels total (0.0004%) — a ~0.5 pt dash advance in the 13 pt title, the
+one glyph whose width differs between the two families. 3 new tests in
+`tests/test_fonts.py` + font assertions in the captions/summary tests (full
+suite **260 passing**). The 8 MqsRNA diagrams and the summary sheet were
+regenerated through the resume path (zero Vera references left, 714 DejaVu
+references) and checked visually. Released as v1.5.0.
+
 

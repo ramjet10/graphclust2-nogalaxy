@@ -30,6 +30,7 @@ import statistics
 from pathlib import Path
 
 from ..utils import log
+from .fonts import FONT_FAMILY, retarget_fonts
 
 __all__ = [
     "parse_final_stats",
@@ -196,7 +197,7 @@ def _caption_group(lines: list[str], tx: float, ty: float) -> str:
         f'fill="#000000">{_esc(ln)}</text>'
         for i, ln in enumerate(lines)
     )
-    return (f'<g id="{_CAPTION_ID}" font-family="Bitstream Vera Sans" '
+    return (f'<g id="{_CAPTION_ID}" font-family="{FONT_FAMILY}" '
             f'font-size="{_num(_FONT_SIZE)}">\n{texts}\n</g>\n')
 
 
@@ -321,6 +322,13 @@ def run_caption_stage(
     for res in cluster_results:
         if not res.ok or res.diagram is None:
             continue
+        # portability: r2r hardcodes Bitstream Vera Sans into the glyph
+        # markup; retarget to the portable family once (idempotent), so the
+        # diagrams — and the sheet inheriting their bodies — name a font
+        # Linux systems and vector editors actually ship.
+        text, swapped = retarget_fonts(res.diagram.read_text())
+        if swapped:
+            res.diagram.write_text(text)
         idx = int(re.search(r"(\d+)", res.name).group(1))
         members, models = stats.get(idx, (None, None))
         evidence = cons_evidence(res.consensus) if res.consensus else None

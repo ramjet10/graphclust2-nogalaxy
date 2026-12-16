@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Sequence
 
 from ..utils import ensure_dir, log
+from .fonts import FONT_FAMILY, retarget_fonts
 from .r2r import R2RParams, build_legend
 
 __all__ = [
@@ -86,6 +87,10 @@ def _structure_body(svg_text: str) -> str:
     if 0 <= legend_at < end:
         end = legend_at
     body = svg_text[start:end]
+    # portability: the diagram may still carry r2r's hardcoded Vera family
+    # (e.g. a --no-captions run skips the captions-stage retarget); swap it
+    # here too so the sheet never names a font editors may not list.
+    body, _ = retarget_fonts(body)
     opens = len(re.findall(r"<g\b", body))
     closes = len(re.findall(r"</g>", body))
     if opens > closes:
@@ -197,7 +202,7 @@ def build_summary_svg(
     if title:
         parts.append(
             f'<text x="{_num(_MARGIN)}" y="{_num(_MARGIN + 11)}" '
-            f'fill="#000000" font-family="Bitstream Vera Sans" '
+            f'fill="#000000" font-family="{FONT_FAMILY}" '
             f'font-size="{_num(_TITLE_FONT)}">{_esc(title)}</text>'
         )
     for name, body, tx, ty, s in placed:

@@ -22,6 +22,7 @@ from graphclust2.stages.captions import (
     parse_final_stats,
     run_caption_stage,
 )
+from graphclust2.stages.fonts import FONT_FAMILY, LEGACY_FONT_FAMILY
 from graphclust2.stages.summary import build_summary_svg
 
 
@@ -131,6 +132,7 @@ def test_add_caption_sits_below_title_and_shifts_structure(tmp_path):
     # caption group present, below the title baseline
     cap = re.search(r'<g id="graphclust2-caption".*?</g>', text, re.DOTALL)
     assert cap and "36 members" in cap.group(0)
+    assert f'font-family="{FONT_FAMILY}"' in cap.group(0)
     ys = [float(m) for m in
           re.findall(r'y="([-\d.]+)"', cap.group(0))]
     assert min(ys) > 8.616
@@ -237,6 +239,22 @@ def test_run_caption_stage_annotates_diagram(tmp_path):
     assert "median bitscore 169" in text  # 168.7 rounded
     assert "MFE -2.00/nt" in text   # -8.00 / 4 nt
     assert "100% conserved" in text
+
+
+def test_caption_stage_swaps_legacy_font_family(tmp_path):
+    # the fixture diagram carries r2r's hardcoded Vera family
+    cf = _cluster_files(tmp_path)
+    assert LEGACY_FONT_FAMILY in cf.diagram.read_text()
+    run_caption_stage(cf.results, cf.stats, cf.fold,
+                      results_dir=cf.results_dir)
+    text = cf.diagram.read_text()
+    assert LEGACY_FONT_FAMILY not in text
+    assert f'font-family="{FONT_FAMILY}"' in text
+    # ... and a second run changes nothing (idempotent)
+    before = text
+    run_caption_stage(cf.results, cf.stats, cf.fold,
+                      results_dir=cf.results_dir)
+    assert cf.diagram.read_text() == before
 
 
 def test_run_caption_stage_without_fold_skips_mfe(tmp_path):

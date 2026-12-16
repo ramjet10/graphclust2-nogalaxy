@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Sequence
 
 from ..utils import ensure_dir, log, run_cmd
+from .fonts import FONT_FAMILY
 
 # Stockholm data-row patterns: GR/GC annotations first (their name field would
 # otherwise be swallowed by the generic sequence-row pattern).
@@ -438,7 +439,7 @@ def _make_png(svg: Path) -> Path | None:
 #   * pair-shading boxes behind base pairs, cov_SS_cons 0/1/2  -> pink /
 #     blue / green (manual defaults rgb:255,216,216 / rgb:200,216,255 /
 #     rgb:215,239,197 = no mutations observed / compatible / covariation)
-_LEGEND_FONT = "Bitstream Vera Sans"
+_LEGEND_FONT = FONT_FAMILY  # portable successor of r2r's own Vera Sans
 _LEGEND_FONT_SIZE = 7.5  # the structures' own nucleotide-letter font size
 _LEVEL_COLORS = ("#d90000", "#000000", "#807b88", "#ffffff")
 _CIRCLE_RADIUS = 2.5575
@@ -449,7 +450,7 @@ _COV_COLORS = ("#ffd8d8", "#c8d8fa", "#d7efc5")
 _COV_LABELS = ("no mutations observed", "compatible mutations", "covariation")
 _LEGEND_ID = "graphclust2-legend"
 _LINE_HEIGHT = 11.5
-_CHAR_WIDTH = 0.52  # rough Bitstream Vera Sans advance width, in em
+_CHAR_WIDTH = 0.52  # rough Vera/DejaVu Sans advance width, in em
 _LEGEND_MARGIN = 4.0
 _LEGEND_GAP = 10.0  # clear space between the structure and the legend
 

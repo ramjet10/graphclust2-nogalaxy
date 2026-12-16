@@ -1,0 +1,25 @@
+# Pixi environments (recreate with `pixi install`)
+.pixi/
+
+# Python build/test artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Pipeline output / scratch (users point -o elsewhere; never commit results)
+all_mqsRNA_test/
+*.log
+log
+All_nearly_near_final_seqs.fasta
+alirna.ps

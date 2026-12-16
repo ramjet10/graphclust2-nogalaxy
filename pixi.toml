@@ -1,0 +1,52 @@
+[workspace]
+name = "graphclust2"
+version = "1.0.0"
+description = "Standalone recreation of GraphClust-2 (Galaxy-free) with per-cluster R2R consensus diagrams"
+authors = ["Josh"]
+channels = ["bioconda", "conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.12.*"
+numpy = ">=1.26"
+# cluster evaluation metrics (port of CollectResults/evaluation.py);
+# Galaxy tool pinned sklearn 0.18.1 — modern API (completeness/homogeneity/
+# adjusted_rand/adjusted_mutual_info/v_measure) is unchanged
+scikit-learn = ">=1.4"
+
+[feature.tools.dependencies]
+# Structure prediction
+rnashapes = "==2.1.6"      # --flavor rnashapes (extra-workflows); 3.4.0 also supported
+viennarna = "==2.6.4"      # RNAfold MFE — the default flavor (all shipped GraphClust
+                           # workflows); 2.6.x required by locarna 2.0.1
+# Kernel / candidate clustering
+nspdk = "==9.2"            # NSPDK sparse vectors + fast candidate clustering
+# Refinement
+locarna = "==2.0.1"        # sequence-structure alignment (best-subtree refinement)
+rnaz = "==2.1"             # subtree scoring in the LocARNA best-subtree stage (Galaxy tool pins 2.1)
+cmfinder = "==0.2"         # consensus motif refinement; 0.4.1.9 has no stdout
+                           # alignment (empty stdout) and different EM behavior —
+                           # 0.2 reproduces GraphClust-2 test-data byte-for-byte
+# CM build/search (system infernal 1.1.5 also accepted; pinned for self-containment)
+infernal = "==1.1.5"
+# R2R consensus diagrams (pl5321 build to match perl 5.32 of locarna/infernal)
+r2r = { version = "==1.0.6", build = "pl5321*" }
+
+[feature.dev.dependencies]
+pytest = "*"
+
+[feature.dev.pypi-dependencies]
+graphclust2 = { path = ".", editable = true }
+
+[pypi-dependencies]
+click = ">=8.1"
+pyyaml = ">=6.0"
+
+[tasks]
+# Install/run helpers
+test = "pytest tests/ -v"
+verify-env = "python scripts/verify_env.py"
+run = "graphclust2 run {args=@}"
+
+[environments]
+default = { features = ["tools", "dev"], solve-group = "default" }

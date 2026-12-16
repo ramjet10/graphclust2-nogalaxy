@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Full test suite (pixi, pinned bioconda env)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pixi
+        uses: prefix-dev/setup-pixi@v0.8.13
+        with:
+          cache: true
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Verify external binaries
+        run: pixi run verify-env
+
+      - name: Run pytest suite
+        run: pixi run test

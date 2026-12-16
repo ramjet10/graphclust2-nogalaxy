@@ -1,0 +1,178 @@
+# graphclust2
+
+[![CI](https://github.com/ramjet10/graphclust2-nogalaxy/actions/workflows/ci.yml/badge.svg)](https://github.com/ramjet10/graphclust2-nogalaxy/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+
+Standalone, Galaxy-free recreation of **GraphClust-2** — RNA structural
+clustering by sparse graph kernels (Miladi, Westhof, Findeiß & Höner zu
+Siederdissen, *Systematic evaluation of RNA structural dissimilarity metrics
+reveals determinants of clustering performance*, Methods 2019).
+
+The pipeline wraps the same mature binaries as the original Galaxy workflows
+(NSPDK, LocARNA, CMfinder, Infernal, RNAfold/RNAshapes) and adds one new
+feature: **per-final-cluster R2R consensus diagrams** — every cluster the
+pipeline finds is rendered as an [R2R](https://www.jotset.de/r2r/)
+consensus-structure diagram of its complete member set.
+
+```
+input.fa
+  └─ preprocess ──────────────► PREPROC/  (windowed fragments, scan DB)
+      ├─ RNAfold (MFE) ───────► GSPAN/data.fasta.fold
+      ├─ gSpan ───────────────► GSPAN/*.group.gspan
+      ├─ sparseVect ──────────► SVECTOR/data.svector
+      └─ per round:
+           NSPDK candidate clustering ─► NSPDK/<round>/
+           pre-MoLocarna per candidate ─► CLUSTER/
+           LocARNA best-subtree ───────► LOCARNA/<round>.<i>/
+           CMfinder consensus motif ───► CMFINDER/<round>.<i>/
+           Infernal build/calib/search► INFERNAL/<round>.<i>/
+           collection (partitioning) ──► COLLECT/<round>/
+      └─ R2R consensus diagrams ──────► r2r/cluster_<idx>.svg
+```
+
+## Installation
+
+Requires [pixi](https://pixi.sh). The pinned environment (bioconda) provides
+every external binary:
+
+```sh
+pixi install
+pixi run verify-env        # check all binaries are present
+pixi run pytest            # run the test suite
+```
+
+Pinned tool versions: ViennaRNA 2.6.4 (RNAfold/RNAshapes), NSPDK 9.2,
+LocARNA 2.0.1, RNAz 2.1, CMfinder 0.2, Infernal 1.1.5, R2R 1.0.6.
+
+## Usage
+
+```sh
+pixi run graphclust2 run input.fa -o results/
+```
+
+```
+Usage: graphclust2 run [OPTIONS] INPUT_FASTA
+
+Options:
+  -o, --outdir PATH       Output directory (default: results)
+  --rounds INT            Clustering rounds, 1-3 (default: 1)
+  --flavor [rnafold|rnashapes]
+                          Structure encoding: MFE (default) or shape
+                          suboptimals
+  --force                 Redo every stage, ignoring resume markers
+  --r2r / --no-r2r        Produce per-cluster R2R diagrams (default: on)
+  --jobs N                LocARNA subtree / cmcalibrate parallelism
+  --knn INT               Neighbourhood size per candidate cluster (10)
+  --max-length NT         Preprocessing window size (workflow: 250)
+  --win-shift PCT         Window shift in percent (workflow: 70)
+  --gap-value FLOAT       cmfinder --g value (workflow: 1.0; MotifFinder: 0.9)
+  -v, --verbose           Debug logging
+```
+
+Example — two-round run with shape suboptimals:
+
+```sh
+pixi run graphclust2 run reference/GraphClust-2/data/Rfam-cliques-dataset/cliques-high-representatives.fa \
+    -o results/ --rounds 2 --flavor rnashapes --jobs 4
+```
+
+### Rounds
+
+`--rounds N` (default 1) refines the previous round's clusters: round *k+1*
+feeds on round *k*'s final soft partition and blacklists its found clusters,
+so subsequent rounds find *new* candidate clusters instead of re-finding the
+same ones. The loop stops early when a round starts no new clusters. This
+mirrors the `GraphClust_main_{1r,2r,3r}.ga` workflow chain.
+
+### Structure flavors
+
+* `rnafold` (default) — MFE secondary structures. All shipped GraphClust-2
+  workflows (main 1r/2r/3r, MotifFinder, GC-lite) use this flavor.
+* `rnashapes` — shape-suboptimal structures via RNAshapes (the
+  "extra-workflows" flavor).
+
+### Resume
+
+Re-invoking `graphclust2 run` with the same `-o` directory redoes only
+missing or incomplete work; pass `--force` to redo everything. Every stage
+short-circuits on its own completion state:
+
+* **RNAfold / gSpan / sparse vectors** — existing non-empty outputs are
+  reused (gSpan checks that all expected group files are present).
+* **NSPDK candidate clustering** — a round whose `fast_cluster` /
+  `fast_cluster_sim` outputs exist and are non-empty is reused as-is. This
+  matters: NSPDK's dense-center detection is not fully deterministic, so a
+  completed round is never silently recomputed.
+* **pre-MoLocarna** — per candidate cluster; skipped when its
+  `CLUSTER/<round>.<i>.cmfinder.fa` (the last artifact) already exists.
+* **LocARNA** — per candidate cluster; skipped when
+  `LOCARNA/<round>.<i>/MODEL/best_subtree.aln` and its `results/result.aln`
+  exist. Individual subtree alignments inside are resumable separately.
+* **CMfinder / Infernal / Collect / R2R** — completion markers
+  (`.pp.DONE`, `.infernal.done`, `.collect.done`, `.r2r.done`).
+* **Preprocessing** is the one stage that always re-runs (pure Python, a
+  few seconds; it reconstructs its in-memory fragment table).
+
+An interrupted run can simply be re-invoked; partially written outputs (e.g.
+0-byte NSPDK results from an aborted process) are detected and redone.
+
+## Output layout
+
+| Path | Contents |
+|---|---|
+| `PREPROC/` | windowed fragments (`data.fasta`), names/map, cmsearch scan DB |
+| `GSPAN/` | folded structures (`data.fasta.fold`), gSpan encodings |
+| `SVECTOR/` | NSPDK sparse feature vectors |
+| `NSPDK/<round>/` | candidate clusters (fast cluster + similarity) |
+| `CLUSTER/` | per-candidate subsets, trees, CMfinder inputs |
+| `LOCARNA/<round>.<i>/` | best-subtree alignment (`MODEL/best_subtree.aln`) |
+| `CMFINDER/<round>.<i>/` | consensus-motif alignment (`model.cmfinder.stk`) |
+| `INFERNAL/<round>.<i>/` | CM, calibration, cmsearch tblout |
+| `COLLECT/<round>/` | final partitions, per-cluster FASTAs, `RESULTS.zip`, `evaluation.txt` |
+| `r2r/` | one consensus diagram per final cluster |
+
+The final cluster assignments live in
+`COLLECT/<round>/RESULTS/partitions/final_partition.hard.merged`
+(columns: fragment key, bitscore, e-value, source candidate `R.I`, candidate
+name, final cluster index); per-cluster member FASTAs are
+`RESULTS/<idx>.cluster.all.fa`.
+
+## R2R consensus diagrams (new feature)
+
+After the final round, each final cluster is diagrammed with
+[R2R](https://www.jotset.de/r2r/):
+
+1. A final cluster may merge several candidate clusters; the **source CM** is
+   the candidate contributing the most partition hits (ties: lowest key).
+2. The cluster's **complete** member set (including cmsearch-recruited
+   sequences) is aligned to that CM with `cmalign`.
+3. `r2r --GSC-weighted-consensus` computes a GSC-weighted per-column
+   consensus (color thresholds 0.97 / 0.9 / 0.75) and `r2r` renders it to
+   `r2r/cluster_<idx>.svg`.
+
+This replaces the original GraphClust-2 web workflow's "top 5 RNAs"
+diagramming with a diagram of the *whole* final cluster.
+
+## Development
+
+```sh
+pixi run pytest                    # full suite (~1 min; integration tests
+                                   # skip when binaries are missing)
+pixi run verify-env                # binary presence + versions
+```
+
+Stage modules live in `src/graphclust2/stages/` (one per wrapped tool), the
+orchestrator in `src/graphclust2/pipeline.py`, the CLI in
+`src/graphclust2/cli.py`. The original Galaxy workflows and tool wrappers
+used as the porting reference are under `reference/`.
+
+## License & references
+
+GPL-3.0-or-later (following GraphClust-2).
+
+* Miladi N., Westhof E., Findeiß S., Höner zu Siederdissen C. (2019).
+  *Systematic evaluation of RNA structural dissimilarity metrics reveals
+  determinants of clustering performance.* Methods.
+* Original implementation: <https://github.com/CharFS/graphclust>
+* R2R: Höner zu Siederdissen C. (2015). *R2R — Expliciting RNA multiple
+  sequence alignments with R.* Bioinformatics.

@@ -52,15 +52,41 @@ skipped on rerun via a ``<name>.r2r.done`` marker (``force=True`` to redo).
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 from ..utils import ensure_dir, log, run_cmd
 from .fonts import FONT_FAMILY
+
+# ---------------------------------------------------------------------------
+# Letter-overlap fixing (see ``_fix_overlaps`` below)
+#
+# R2R sometimes draws unpaired "bulge" nucleotides on a circular backbone that
+# crosses nearby letters — the rendered diagram then shows overlapping letters
+# (observed on MqsRNA cluster_3: the 5' bulge drawn as a ~286° circle crossing
+# the 5' tail, 9 letter pairs closer than ``overlap_min_dist_pt``).  The fix
+# chain:
+#
+#   render -> dumpInfoFile layout -> detect overlaps (< min distance) ->
+#   attribute each overlap to a one-sided bulge -> try var_backbone_range
+#   (straighten the backbone across the bulge) -> if still overlapping, try
+#   place_explicit (pin the bulge's last letter above a nearby reference
+#   letter) -> keep the best (fewest-overlap) render; never abort a cluster.
+#
+# Detection uses the layout section of r2r's ``dumpInfoFile`` output (inch
+# coordinates; a ``#=GF R2R SetDrawingParam dumpInfoFile <path>`` line placed
+# in the Stockholm input), never SVG parsing.
+# ---------------------------------------------------------------------------
+
+_BULGE_OPEN = set("([{<")
+_BULGE_CLOSE = {")": "(", "]": "[", "}": "{", ">": "<"}
+_PLACE_EXPLICIT_MAX_TRIES = 4
 
 # Stockholm data-row patterns: GR/GC annotations first (their name field would
 # otherwise be swallowed by the generic sequence-row pattern).
@@ -141,6 +167,20 @@ class R2RParams:
     # consensus Stockholm and retry the render once.
     auto_break_pairs_retry: bool = True
 
+    # ---- letter-overlap fix chain (see module-level comment) ----
+    # After the (possibly retried) render, check the rendered letter positions
+    # for overlaps and try to repair them; failures never abort a cluster.
+    fix_overlaps: bool = True
+    # Two letters closer than this many points count as overlapping.
+    overlap_min_dist_pt: float = 5.5
+    # var_backbone_range is only injected for a one-sided bulge with at least
+    # this many *alignment columns* (guards against degenerate 1-2 column
+    # "bulges"); a gated-out bulge still gets the place_explicit fallback.
+    vbr_min_bulge_cols: int = 10
+    # If var_backbone_range does not clear the overlaps, fall back to a
+    # place_explicit sweep (pin the bulge tip above a reference letter).
+    place_explicit_fallback: bool = True
+
     def consensus_args(self) -> list[str]:
         """The positional argv tail of ``r2r --GSC-weighted-consensus``:
         ``<N_id> <id thresholds…> <N_pres> <pres thresholds…> <max_non_canon>``.
@@ -174,6 +214,9 @@ class R2RClusterResult:
     n_members: int
     ok: bool
     error: str | None = None
+    # Which overlap fix (if any) won: "var_backbone_range" / "place_explicit";
+    # None when no overlaps were found or no fix was attempted.
+    overlap_fix: str | None = None
 
 
 @dataclass
@@ -417,6 +460,399 @@ def _make_png(svg: Path) -> Path | None:
     png = svg.with_suffix(".png")
     run_cmd([converter, "-o", str(png), str(svg)])
     return png
+
+
+# ---------------------------------------------------------------------------
+# letter-overlap detection and fix chain (R2RParams.fix_overlaps)
+# ---------------------------------------------------------------------------
+
+# r2r's ``dumpInfoFile`` layout rows carry at least pos/char/x/y; later r2r
+# versions append more tab-separated flag fields, so extra fields are ignored.
+_LAYOUT_ROW_MIN_FIELDS = 4
+
+
+class _LayoutPoint(NamedTuple):
+    """One drawn letter from a dumpInfoFile ``layout`` section."""
+    pos: int    # drawing position (order r2r placed the letters)
+    char: str   # the letter (matches the ``#=GC cons`` char at its column)
+    x: float    # inches, right of the drawing's left edge
+    y: float    # inches, above the drawing's bottom edge
+
+
+class _Attempt(NamedTuple):
+    """Outcome of one render-and-check pass of the fix chain."""
+    overlaps: list[tuple[int, int, float]]  # (pos_i, pos_j, dist_pt)
+    svg: Path                               # the rendered diagram
+    pos_to_col: dict[int, int]             # layout pos -> alignment column
+
+
+def _gc_row(lines: list[str], name: str) -> str | None:
+    """Value of a ``#=GC <name>`` Stockholm row (trailing whitespace stripped),
+    or ``None`` when the row is absent."""
+    for line in lines:
+        if line.startswith(f"#=GC {name}"):
+            m = re.match(rf"^#=GC {name}\s+(\S.*)$", line)
+            if m:
+                return m.group(1).rstrip()
+    return None
+
+
+def _parse_layout(info_path: Path) -> tuple[dict[int, int], list[_LayoutPoint]]:
+    """Parse r2r's ``dumpInfoFile`` output into ``(pos_to_col, points)``.
+
+    The file carries ``posToAlignCol`` (N rows ``pos\\tcol``) and ``layout``
+    (N rows ``pos\\tchar\\tx-in\\ty-in\\t…``) sections per drawing; the
+    consensus input produces exactly one drawing, and the *first* one is
+    returned.
+    """
+    pos_to_col: dict[int, int] = {}
+    points: list[_LayoutPoint] = []
+    mode: str | None = None      # "posToAlignCol" or "layout"
+    remaining = 0
+    with open(info_path) as fh:
+        for line in fh:
+            fields = line.rstrip("\n").split("\t")
+            if not fields or not fields[0]:
+                continue
+            key = fields[0]
+            if key == "drawingName" and (pos_to_col or points):
+                break            # second drawing — keep the first only
+            if key == "posToAlignCol":
+                mode, remaining = "posToAlignCol", int(fields[1])
+            elif key == "layout":
+                mode, remaining = "layout", int(fields[1])
+            elif mode == "posToAlignCol" and remaining > 0:
+                pos_to_col[int(fields[0])] = int(fields[1])
+                remaining -= 1
+            elif mode == "layout" and remaining > 0:
+                if len(fields) >= _LAYOUT_ROW_MIN_FIELDS:
+                    points.append(_LayoutPoint(
+                        int(fields[0]), fields[1],
+                        float(fields[2]), float(fields[3]),
+                    ))
+                remaining -= 1
+    return pos_to_col, points
+
+
+def _find_overlaps(points: list[_LayoutPoint],
+                   min_dist_pt: float) -> list[tuple[int, int, float]]:
+    """Pairs of drawn letters closer than ``min_dist_pt`` points.
+
+    Positions whose char is ``n`` (r2r's non-letter placeholder) are excluded —
+    verified not to participate in real letter overlaps.  Layout coordinates are
+    inches; 1 inch = 72 points.  Returns ``(pos_i, pos_j, dist_pt)`` sorted by
+    ascending distance.
+    """
+    letters = [p for p in points if p.char != "n"]
+    out: list[tuple[int, int, float]] = []
+    for i in range(len(letters)):
+        pi = letters[i]
+        for j in range(i + 1, len(letters)):
+            pj = letters[j]
+            d_pt = math.hypot(pi.x - pj.x, pi.y - pj.y) * 72.0
+            if d_pt < min_dist_pt:
+                out.append((pi.pos, pj.pos, d_pt))
+    out.sort(key=lambda t: t[2])
+    return out
+
+
+def _pair_list(ss_cons: str) -> list[tuple[int, int]]:
+    """Stack-based bracket pairing of an SS_cons string (Infernal/R2R notation:
+    only ``([{<`` / ``)]}>`` are paired columns; ``.``/``:`` unpaired, ``-``
+    gap).  Returns sorted ``(i, j)`` with ``i < j``; unmatched closers are
+    dropped."""
+    stack: list[tuple[int, str]] = []
+    pairs: list[tuple[int, int]] = []
+    for i, c in enumerate(ss_cons):
+        if c in _BULGE_OPEN:
+            stack.append((i, c))
+        elif c in _BULGE_CLOSE:
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k][1] == _BULGE_CLOSE[c]:
+                    pairs.append((stack.pop(k)[0], i))
+                    break
+    pairs.sort()
+    return pairs
+
+
+def _one_sided_bulges(ss_cons: str) -> list[tuple[int, int]]:
+    """One-sided internal loops (bulges) as ``(first_col, last_col)`` alignment
+    ranges, deduplicated and sorted.
+
+    Port of the validated ``scanbulge`` logic: for each pair, its inner pairs
+    sorted by opener; two consecutive inner pairs ``(a1,b1)``/``(a2,b2)`` bound
+    a bulge iff the 3' side (cols ``b2+1..b1-1``) holds no drawn columns while
+    the 5' side (``a1+1..a2-1``) does.  Regions containing bracket columns are
+    rejected — they are multiloops, not bulges (a spurious (73,111) region on
+    MqsRNA cluster_3), and ``var_backbone_range`` requires an entirely
+    single-stranded region anyway.
+    """
+    pairs = _pair_list(ss_cons)
+    regions: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    for a, b in pairs:
+        inner = sorted(q for q in pairs if a < q[0] and q[1] < b)
+        for (a1, b1), (a2, b2) in zip(inner, inner[1:]):
+            first, last = a1 + 1, a2 - 1
+            if last < first or (first, last) in seen:
+                continue
+            if any(ss_cons[c] != "-" for c in range(b2 + 1, b1)):
+                continue          # drawn cols on the 3' side too: symmetric loop
+            if not any(ss_cons[c] != "-" for c in range(first, last + 1)):
+                continue          # nothing drawn on the 5' side either
+            if any(ss_cons[c] in _BULGE_OPEN or ss_cons[c] in _BULGE_CLOSE
+                   for c in range(first, last + 1)):
+                continue          # multiloop, not a bulge
+            seen.add((first, last))
+            regions.append((first, last))
+    regions.sort()
+    return regions
+
+
+def _inject_r2r_drawing(lines: list[str], labels: dict[int, str],
+                        commands: list[str]) -> list[str]:
+    """Insert a ``#=GC R2R_LABEL`` row and ``#=GF R2R`` command rows into
+    Stockholm ``lines`` (pure — returns new lines).
+
+    The LABEL row goes *immediately after* the ``#=GC SS_cons`` row and the
+    command rows *immediately after* the LABEL row.  The ordering is
+    load-bearing: r2r silently ignores drawing commands whose labels it has not
+    seen yet (verified on MqsRNA cluster_3, r2r 1.0.6).  Label chars are placed
+    at 0-based alignment columns; all other columns get ``.``.
+    """
+    if any(l.startswith("#=GC R2R_LABEL") for l in lines):
+        raise ValueError("Stockholm already carries a #=GC R2R_LABEL row")
+    si = next((i for i, l in enumerate(lines)
+               if l.startswith("#=GC SS_cons")), None)
+    if si is None:
+        raise ValueError("no #=GC SS_cons row — cannot place R2R labels")
+    ss = _gc_row(lines, "SS_cons") or ""
+    label = ["."] * len(ss)
+    for col, ch in labels.items():
+        if 0 <= col < len(ss):
+            label[col] = ch
+    out = list(lines)
+    out.insert(si + 1, "#=GC R2R_LABEL        " + "".join(label))
+    for k, cmd in enumerate(commands):
+        out.insert(si + 2 + k, f"#=GF R2R {cmd}")
+    return out
+
+
+def _inject_var_backbone_lines(lines: list[str], first_col: int,
+                               last_col: int) -> list[str]:
+    """``lines`` + ``var_backbone_range`` straightening cols ``first_col``..
+    ``last_col`` (labels Z/Y — the ordering verified on cluster_3)."""
+    return _inject_r2r_drawing(
+        lines, {first_col: "Z", last_col: "Y"}, ["var_backbone_range Z Y"],
+    )
+
+
+def _inject_place_explicit_lines(lines: list[str], ref_col: int,
+                                 target_col: int, dist_units: float) -> list[str]:
+    """``lines`` + ``place_explicit`` pinning the target letter ``dist_units``
+    drawing units (1 unit = 0.105 in) along y relative to the reference letter
+    (labels X/Y; negative = above the reference)."""
+    return _inject_r2r_drawing(
+        lines, {ref_col: "X", target_col: "Y"},
+        [f"place_explicit Y X 0 0 0 0 {dist_units:g} 0"],
+    )
+
+
+def _inject_var_backbone(cons_sto: Path, first_col: int, last_col: int) -> None:
+    """In-place :func:`_inject_var_backbone_lines` on a consensus Stockholm
+    file."""
+    lines = Path(cons_sto).read_text().splitlines()
+    Path(cons_sto).write_text(
+        "\n".join(_inject_var_backbone_lines(lines, first_col, last_col)) + "\n")
+
+
+def _inject_place_explicit(cons_sto: Path, ref_col: int, target_col: int,
+                           dist_units: float) -> None:
+    """In-place :func:`_inject_place_explicit_lines` on a consensus Stockholm
+    file."""
+    lines = Path(cons_sto).read_text().splitlines()
+    Path(cons_sto).write_text(
+        "\n".join(_inject_place_explicit_lines(lines, ref_col, target_col,
+                                               dist_units)) + "\n")
+
+
+def _with_dump_row(lines: list[str], info_path: Path) -> list[str]:
+    """Insert ``#=GF R2R SetDrawingParam dumpInfoFile <info_path>`` before the
+    first sequence row (same insertion style as :func:`_enable_auto_break_pairs`;
+    a plain render without this row produces no info file)."""
+    out = list(lines)
+    insert_at = next((i for i, l in enumerate(out)
+                      if l and not l.startswith("#")), len(out))
+    out.insert(insert_at, f"#=GF R2R SetDrawingParam dumpInfoFile {info_path}")
+    return out
+
+
+def _fix_letter_overlaps(cons_sto: Path, diagram: Path, name: str,
+                         params: R2RParams) -> str | None:
+    """Detect drawn-letter overlaps in ``diagram`` and try to repair them.
+
+    Chain (see module comment): render-with-dump -> detect -> attribute the
+    overlaps to a one-sided bulge -> ``var_backbone_range`` -> ``place_explicit``
+    candidate sweep -> keep the best (fewest-overlap) render.  The winning
+    variant is written back to ``cons_sto`` and its render copied over
+    ``diagram``; on no-win the existing render is kept untouched.
+
+    **Never raises** — every failure is logged and ``None`` returned, so a
+    cluster whose overlaps cannot be fixed still keeps its (imperfect) diagram.
+    Returns the winning fix name (``"var_backbone_range"`` /
+    ``"place_explicit"``) or ``None``.
+    """
+    try:
+        return _fix_letter_overlaps_inner(cons_sto, diagram, name, params)
+    except Exception as exc:  # noqa: BLE001 — stage error contract
+        log.warning("r2r overlap fix for %s failed (%s) — keeping the existing "
+                    "render", name, exc)
+        return None
+
+
+def _fix_letter_overlaps_inner(cons_sto: Path, diagram: Path, name: str,
+                               params: R2RParams) -> str | None:
+    base_lines = cons_sto.read_text().splitlines()
+    ss = _gc_row(base_lines, "SS_cons")
+    cns = _gc_row(base_lines, "cons")
+    if ss is None or cns is None:
+        log.warning("r2r overlap check for %s: no SS_cons/cons row — skipping",
+                    name)
+        return None
+
+    tmp = Path(tempfile.mkdtemp(prefix="graphclust2-r2r-fix-"))
+    try:
+        def attempt(tag: str, lines: list[str]) -> _Attempt | None:
+            """Render ``lines`` with a layout dump and count overlaps.
+
+            The temp input keeps the original basename: r2r embeds the input
+            filename as the diagram title, so a renamed input would produce a
+            different diagram.  ``None`` when the render or dump fails.
+            """
+            sto = tmp / cons_sto.name
+            info = tmp / f"{tag}.info"
+            sto.write_text("\n".join(_with_dump_row(lines, info)) + "\n")
+            out = tmp / f"{tag}{diagram.suffix}"
+            try:
+                render(sto, out, params)
+                pos_to_col, points = _parse_layout(info)
+                return _Attempt(_find_overlaps(points,
+                                               params.overlap_min_dist_pt),
+                                out, pos_to_col)
+            except Exception as exc:  # noqa: BLE001 — one failed attempt
+                log.warning("r2r overlap-fix attempt %r for %s failed: %s",
+                            tag, name, exc)
+                return None
+
+        base = attempt("base", base_lines)
+        if base is None or not base.overlaps:
+            return None    # clean (or undetectable) — keep the existing render
+        n_base = len(base.overlaps)
+
+        # --- attribute the overlaps to one-sided bulges -------------------
+        def col_of(pos: int) -> int | None:
+            return base.pos_to_col.get(pos)
+
+        responsible: tuple[int, int] | None = None
+        best_hits = 0
+        for first, last in _one_sided_bulges(ss):
+            hits = sum(
+                1 for pi, pj, _ in base.overlaps
+                if any(c is not None and first <= c <= last
+                       for c in (col_of(pi), col_of(pj)))
+            )
+            if hits > best_hits:
+                best_hits, responsible = hits, (first, last)
+        if responsible is None:
+            log.warning("r2r: %s has %d overlapping letter pair(s) but no "
+                        "one-sided bulge contains them (closest: %s) — keeping "
+                        "the existing render", name, n_base,
+                        base.overlaps[:3])
+            return None
+        first, last = responsible
+
+        # best-so-far: (n_overlaps, variant lines, svg, fix name); None lines
+        # means "the original render".
+        best: tuple[int, list[str] | None, Path | None, str | None] = \
+            (n_base, None, None, None)
+
+        def adopt(lines: list[str], svg: Path, fix: str) -> str:
+            cons_sto.write_text("\n".join(lines) + "\n")
+            shutil.copyfile(svg, diagram)
+            return fix
+
+        # --- Fix A: var_backbone_range (straighten the bulge backbone) ---
+        # Gated on the bulge having enough alignment columns: a 1-2 column
+        # "bulge" straightened this way is degenerate.  A gated-out bulge only
+        # skips Fix A — the place_explicit fallback below still applies.
+        if last - first + 1 >= params.vbr_min_bulge_cols:
+            vbr_lines = _inject_var_backbone_lines(base_lines, first, last)
+            res = attempt("vbr", vbr_lines)
+            if res is not None:
+                if not res.overlaps:
+                    log.info("r2r: %s — %d overlapping letter pair(s) fixed "
+                             "via var_backbone_range (bulge cols %d-%d)",
+                             name, n_base, first, last)
+                    return adopt(vbr_lines, res.svg, "var_backbone_range")
+                if len(res.overlaps) < best[0]:
+                    best = (len(res.overlaps), vbr_lines, res.svg,
+                            "var_backbone_range")
+        else:
+            log.info("r2r: %s bulge cols %d-%d is smaller than "
+                     "vbr_min_bulge_cols=%d — skipping var_backbone_range",
+                     name, first, last, params.vbr_min_bulge_cols)
+
+        # --- Fix B: place_explicit candidate sweep (keeps the letters) ----
+        if params.place_explicit_fallback:
+            drawn = [c for c in range(first, last + 1) if cns[c] != "-"]
+            if not drawn:
+                log.warning("r2r: %s bulge cols %d-%d has no drawn column — "
+                            "place_explicit fallback skipped", name, first, last)
+            else:
+                target = drawn[-1]     # region is all-single-stranded, so the
+                ref = next((c for c in range(first - 1, -1, -1)
+                            if cns[c] != "-"), None)
+                if ref is None:
+                    log.warning("r2r: %s bulge cols %d-%d has no preceding "
+                                "drawn column — place_explicit fallback skipped",
+                                name, first, last)
+                else:
+                    candidates: list[float] = []
+                    for d in (-(len(drawn) - 1), -(len(drawn) + 1),
+                              len(drawn) - 1, len(drawn) + 1):
+                        if d not in candidates:
+                            candidates.append(d)
+                    for d in candidates[:_PLACE_EXPLICIT_MAX_TRIES]:
+                        pe_lines = _inject_place_explicit_lines(
+                            base_lines, ref, target, d)
+                        res = attempt(f"pe{d:+g}", pe_lines)
+                        if res is None:
+                            continue
+                        if not res.overlaps:
+                            log.info("r2r: %s — %d overlapping letter pair(s) "
+                                     "fixed via place_explicit (ref col %d, "
+                                     "target col %d, %g units)",
+                                     name, n_base, ref, target, d)
+                            return adopt(pe_lines, res.svg, "place_explicit")
+                        if len(res.overlaps) < best[0]:
+                            best = (len(res.overlaps), pe_lines, res.svg,
+                                    "place_explicit")
+
+        # --- no candidate fully cleared the overlaps ----------------------
+        if best[1] is not None:
+            n_best, best_lines, best_svg, best_fix = best
+            assert best_lines is not None and best_svg is not None
+            adopt(best_lines, best_svg, best_fix or "unknown")
+            log.warning("r2r: %s — partial overlap fix via %s (%d -> %d "
+                        "overlapping pairs remain); keeping the best render",
+                        name, best_fix, n_base, n_best)
+            return best_fix
+        log.warning("r2r: %s — %d overlapping letter pair(s) could not be "
+                    "fixed by any candidate; keeping the existing render",
+                    name, n_base)
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +1167,9 @@ def run_r2r_for_cluster(
                      "with '%s'", name, _AUTO_BREAK_PAIRS_GF)
             _enable_auto_break_pairs(cons)
             render(cons, diagram, params)
+        overlap_fix = None
+        if params.fix_overlaps:
+            overlap_fix = _fix_letter_overlaps(cons, diagram, name, params)
         if params.add_legend:
             if ext == "svg":
                 add_legend(diagram, params)
@@ -742,6 +1181,7 @@ def run_r2r_for_cluster(
         return R2RClusterResult(
             name=name, outdir=outdir, alignment=aln, consensus=cons,
             diagram=diagram, png=png, n_members=n_members, ok=True,
+            overlap_fix=overlap_fix,
         )
     except Exception as exc:  # a single bad cluster must not abort the batch
         log.warning("r2r failed for cluster %s: %s", name, exc, exc_info=True)

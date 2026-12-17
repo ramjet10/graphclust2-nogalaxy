@@ -498,6 +498,251 @@ def test_add_legend_off_by_default():
     assert R2RParams().add_legend is False
 
 
+# ------------------------------------- letter-overlap detection & fix (unit)
+
+
+def test_gc_row_extracts_value_or_none():
+    lines = [
+        "# STOCKHOLM 1.0",
+        "#=GC SS_cons     ..(((......)))..",
+        "#=GC cons        AAGGGCAUAUUCCCAA",
+        "#=GC conss       0000000000000000",
+        "#=GC cov_SS_cons ................",
+    ]
+    assert r2r_mod._gc_row(lines, "SS_cons") == "..(((......))).."
+    assert r2r_mod._gc_row(lines, "cons") == "AAGGGCAUAUUCCCAA"
+    # 'cons' must not pick up the 'conss' row (the regex anchors on whitespace)
+    assert r2r_mod._gc_row(lines, "absent") is None
+    # trailing whitespace is stripped
+    assert r2r_mod._gc_row(["#=GC cons    AAGG  "], "cons") == "AAGG"
+
+
+def test_find_overlaps_threshold_placeholder_and_sort():
+    P = r2r_mod._LayoutPoint
+    # 0.05 in = 3.6 pt apart: overlapping at a 5.5 pt threshold, not at 3.0 pt
+    points = [P(0, "A", 0.0, 0.0), P(1, "U", 0.05, 0.0), P(2, "n", 0.05, 0.0)]
+    ov = r2r_mod._find_overlaps(points, 5.5)
+    assert [(a, b) for a, b, _ in ov] == [(0, 1)]  # 'n' placeholder excluded
+    assert r2r_mod._find_overlaps(points, 3.0) == []
+    assert r2r_mod._find_overlaps([], 5.5) == []
+    # sorted by ascending distance: 1.44 < 3.6 < 5.04 pt
+    pts = [P(0, "A", 0.0, 0.0), P(1, "U", 0.07, 0.0), P(2, "G", 0.02, 0.0)]
+    ov2 = r2r_mod._find_overlaps(pts, 5.5)
+    assert [(a, b) for a, b, _ in ov2] == [(0, 2), (1, 2), (0, 1)]
+
+
+def test_parse_layout_first_drawing_only(tmp_path):
+    info = tmp_path / "x.info"
+    rows = [
+        "drawingName\tfirst",
+        "posToAlignCol\t3",
+        "0\t10",
+        "1\t11",
+        "2\t12",
+        "layout\t3",
+        "0\tA\t0.1\t0.2\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+        "1\tU\t0.2\t0.2\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+        "2\tn\t0.3\t0.2\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0",
+        # a second drawing must be ignored — the consensus input has one
+        "drawingName\tsecond",
+        "posToAlignCol\t1",
+        "0\t99",
+        "layout\t1",
+        "0\tC\t9.9\t9.9",
+    ]
+    info.write_text("\n".join(rows) + "\n")
+    pos_to_col, points = r2r_mod._parse_layout(info)
+    assert pos_to_col == {0: 10, 1: 11, 2: 12}
+    assert [(p.pos, p.char) for p in points] == [(0, "A"), (1, "U"), (2, "n")]
+    assert points[0].x == pytest.approx(0.1)
+    assert points[0].y == pytest.approx(0.2)
+
+
+def test_parse_layout_skips_short_rows(tmp_path):
+    info = tmp_path / "y.info"
+    info.write_text(
+        "drawingName\tt\n"
+        "posToAlignCol\t2\n0\t5\n1\t6\n"
+        "layout\t3\n"
+        "0\tA\t0.1\t0.2\n"      # well-formed (4 fields)
+        "1\tU\t0.3\n"           # too short -> skipped, still consumes a row
+        "2\tG\t0.4\t0.5\t0\n"  # extra flag fields ignored
+    )
+    pos_to_col, points = r2r_mod._parse_layout(info)
+    assert pos_to_col == {0: 5, 1: 6}
+    assert [p.pos for p in points] == [0, 2]
+
+
+def test_pair_list():
+    assert r2r_mod._pair_list("..(((......)))..") == [
+        (2, 13), (3, 12), (4, 11)
+    ]
+    assert r2r_mod._pair_list(")...((") == []   # unmatched closers dropped
+    assert r2r_mod._pair_list("(((...") == []   # unmatched openers dropped
+    assert r2r_mod._pair_list("...") == []
+    # a closer binds to the nearest matching opener above it
+    assert r2r_mod._pair_list("([(])") == [(1, 3), (2, 4)]
+
+
+def test_one_sided_bulges_finds_5prime_bulge():
+    # outer stem 3 bp + inner stem 2 bp + 2-nt bulge on the inner stem's 5'
+    # side; the region must be found once (deduplicated across outer pairs)
+    ss = "(((" + ".." + "((" + ".." + "))" + ")))"
+    assert r2r_mod._one_sided_bulges(ss) == [(3, 4)]
+
+
+def test_one_sided_bulges_rejects_symmetric_loop():
+    # same shape, but the 3' side of the inner stem also holds drawn columns
+    # (an internal loop, not a bulge)
+    ss = "(((" + ".." + "((" + ".." + "))" + "." + ")))"
+    assert r2r_mod._one_sided_bulges(ss) == []
+
+
+def test_one_sided_bulges_rejects_bracket_region():
+    # region between two consecutive inner pairs contains a bracket column —
+    # a multiloop, not a bulge (cf. the spurious (73,111) region on cluster_3)
+    ss = "(." + "((" + "." + ")" + "(." + ")" + "." + "))"
+    assert r2r_mod._one_sided_bulges(ss) == []
+
+
+def test_one_sided_bulges_no_pairs():
+    assert r2r_mod._one_sided_bulges("................") == []
+    assert r2r_mod._one_sided_bulges("") == []
+
+
+_FIXTURE_CONS_LINES = [
+    "# STOCKHOLM 1.0",
+    "#=GF ID    test",
+    "#=GC SS_cons     ..(((......)))..",
+    "#=GC cons        AAGGGCAUAUUCCCAA",
+    "s1               AAGGGCAUAUUCCCAA",
+    "//",
+]
+
+
+def test_inject_var_backbone_lines_ordering():
+    out = r2r_mod._inject_var_backbone_lines(_FIXTURE_CONS_LINES, 4, 9)
+    si = out.index("#=GC SS_cons     ..(((......)))..")
+    # LABEL immediately after SS_cons, command immediately after LABEL
+    # (r2r ignores drawing commands whose labels it has not seen yet)
+    assert out[si + 1].startswith("#=GC R2R_LABEL")
+    assert out[si + 2] == "#=GF R2R var_backbone_range Z Y"
+    label = out[si + 1].split(None, 2)[2]
+    assert len(label) == 16
+    assert label[4] == "Z" and label[9] == "Y"
+    assert label.count(".") == 14
+    # every original row survives, in order
+    assert [l for l in out
+            if l != "#=GF R2R var_backbone_range Z Y"
+            and not l.startswith("#=GC R2R_LABEL")] == _FIXTURE_CONS_LINES
+
+
+def test_inject_place_explicit_lines_ordering():
+    out = r2r_mod._inject_place_explicit_lines(_FIXTURE_CONS_LINES, 2, 9, -14)
+    si = out.index("#=GC SS_cons     ..(((......)))..")
+    assert out[si + 1].startswith("#=GC R2R_LABEL")
+    assert out[si + 2] == "#=GF R2R place_explicit Y X 0 0 0 0 -14 0"
+    label = out[si + 1].split(None, 2)[2]
+    assert label[2] == "X" and label[9] == "Y"
+    # float distances keep their precision
+    out2 = r2r_mod._inject_place_explicit_lines(_FIXTURE_CONS_LINES, 2, 9, 12.5)
+    si2 = out2.index("#=GC SS_cons     ..(((......)))..")
+    assert out2[si2 + 2] == "#=GF R2R place_explicit Y X 0 0 0 0 12.5 0"
+
+
+def test_inject_rejects_missing_or_duplicate_rows():
+    with pytest.raises(ValueError, match="SS_cons"):
+        r2r_mod._inject_var_backbone_lines(
+            ["# STOCKHOLM 1.0", "s1 ACGU", "//"], 1, 2
+        )
+    once = r2r_mod._inject_var_backbone_lines(_FIXTURE_CONS_LINES, 4, 9)
+    with pytest.raises(ValueError, match="R2R_LABEL"):
+        r2r_mod._inject_r2r_drawing(once, {2: "Q"}, ["set_dir Q 0"])
+
+
+def test_with_dump_row_inserts_before_first_sequence():
+    out = r2r_mod._with_dump_row(_FIXTURE_CONS_LINES, Path("/tmp/x.info"))
+    i = out.index("#=GF R2R SetDrawingParam dumpInfoFile /tmp/x.info")
+    assert out[i + 1] == "s1               AAGGGCAUAUUCCCAA"
+    assert out[:i] == _FIXTURE_CONS_LINES[:i]
+    assert out[-1] == "//"
+
+
+def test_overlap_fix_param_defaults():
+    p = r2r_mod.R2RParams()
+    assert p.fix_overlaps is True
+    assert p.overlap_min_dist_pt == 5.5
+    assert p.vbr_min_bulge_cols == 10
+    assert p.place_explicit_fallback is True
+    res = r2r_mod.R2RClusterResult(
+        name="x", outdir=Path("."), alignment=None, consensus=None,
+        diagram=None, png=None, n_members=0, ok=True,
+    )
+    assert res.overlap_fix is None
+
+
+def test_fix_letter_overlaps_render_failure_keeps_render(tmp_path,
+                                                         monkeypatch):
+    """A failing r2r inside the chain must not abort: the existing diagram and
+    consensus stay untouched and the fix call returns None."""
+    cons = tmp_path / "c.cons.sto"
+    cons.write_text("\n".join(_FIXTURE_CONS_LINES) + "\n")
+    before_cons = cons.read_text()
+    diagram = tmp_path / "c.svg"
+    diagram.write_bytes(b"<svg>original</svg>")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("r2r exploded")
+
+    monkeypatch.setattr(r2r_mod, "render", boom)
+    assert r2r_mod._fix_letter_overlaps(
+        cons, diagram, "c", r2r_mod.R2RParams()) is None
+    assert diagram.read_bytes() == b"<svg>original</svg>"
+    assert cons.read_text() == before_cons
+
+
+def test_fix_letter_overlaps_missing_consensus_rows(tmp_path):
+    cons = tmp_path / "c.cons.sto"
+    cons.write_text("# STOCKHOLM 1.0\ns1 ACGU\n//\n")
+    diagram = tmp_path / "c.svg"
+    diagram.write_bytes(b"<svg>original</svg>")
+    assert r2r_mod._fix_letter_overlaps(
+        cons, diagram, "c", r2r_mod.R2RParams()) is None
+    assert diagram.read_bytes() == b"<svg>original</svg>"
+
+
+def test_run_cluster_records_overlap_fix(tmp_path, monkeypatch):
+    member_fa, _calls = _stub_chain(tmp_path, monkeypatch, None)
+    seen = []
+
+    def fake_fix(cons, diagram, name, params):
+        seen.append(name)
+        return "var_backbone_range"
+
+    monkeypatch.setattr(r2r_mod, "_fix_letter_overlaps", fake_fix)
+    res = run_r2r_for_cluster(tmp_path / "cm.cm", member_fa,
+                              tmp_path / "r2r", "1")
+    assert res.ok, res.error
+    assert res.overlap_fix == "var_backbone_range"
+    assert seen == ["1"]
+
+
+def test_run_cluster_overlap_fix_can_be_disabled(tmp_path, monkeypatch):
+    member_fa, _calls = _stub_chain(tmp_path, monkeypatch, None)
+    called = []
+    monkeypatch.setattr(
+        r2r_mod, "_fix_letter_overlaps",
+        lambda *a, **k: called.append(1) or "var_backbone_range",
+    )
+    res = run_r2r_for_cluster(
+        tmp_path / "cm.cm", member_fa, tmp_path / "r2r", "1",
+        params=r2r_mod.R2RParams(fix_overlaps=False),
+    )
+    assert res.ok, res.error
+    assert res.overlap_fix is None
+    assert called == []
+
+
 # ------------------------------------------------- integration (real tools)
 
 @requires_tools
@@ -618,6 +863,134 @@ def test_missing_cm_recorded_not_raised(tmp_path, member_fasta):
     )
     assert res.ok is False
     assert res.error  # some diagnostic recorded
+
+
+# ------------------------------------------------- overlap-fix integration
+
+# Minimal consensus fixture reproducing the MqsRNA cluster_3 5'-bulge letter
+# overlaps (r2r 1.0.6 draws 9 letter pairs closer than 5.5 pt).  Only the GC
+# rows and one sequence row are needed — r2r's layout is driven by the
+# consensus rows, so the full 116-member consensus file is not required.
+_FIX_SS = (
+    '::::::..:...((---.----...------(((((((((((-.(((,,<<<<<..-.--'
+    '.-<<<<<<<-<<<__._.____________.>>>.>>>>>.>>>>>>>,,,.<<<<.<<<'
+    '<<__________~~~~~~~~~~~~>>>>.>>--->>>,.,))))))))))))))))::::'
+    '::::'
+)
+_FIX_CONS = (
+    '-nUYGA--U---UCCGC-YCUY---CRGUUACGGGCGGGAGCA-GCGACCGCCR--R-CA'
+    '-nGRAACAGYGUCRA-n-nCUACCCCAACG-GAC-CUGUU-UUCGGCGAUG-GCYY-GGC'
+    'CAYGAYnYnYUC------------UGGC-nnnYRRGCA-ACGCGCUCYCGYCCGGnUUUU'
+    'nUUY'
+)
+_FIX_CONSS = (
+    '033333003000232110233100022222211111111111201112111112001023'
+    '013132121311133010432211111111011101112103231111131011330211'
+    '123223333333000000000000211201443131130211132111111111211111'
+    '2123'
+)
+_FIX_COV = (
+    '............?2.................0001001111?..000..0000?......'
+    '..??12010.010..................010.01021.???0000....00??.?10'
+    '10......................0101.??...?00...000?11110010002?....'
+    '....'
+)
+
+
+def _overlap_fixture_sto() -> str:
+    return (
+        "# STOCKHOLM 1.0\n"
+        "#=GC SS_cons            " + _FIX_SS + "\n"
+        "#=GC cov_SS_cons        " + _FIX_COV + "\n"
+        "#=GC conss              " + _FIX_CONSS + "\n"
+        "#=GC cons               " + _FIX_CONS + "\n"
+        "s1                      " + _FIX_CONS + "\n"
+        "//\n"
+    )
+
+
+def _count_overlaps(cons: Path, workdir: Path) -> int:
+    """Render ``cons`` with a layout dump and count the overlapping letter
+    pairs (< R2RParams.overlap_min_dist_pt).  The temp input keeps the
+    original basename — r2r embeds it as the diagram title."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    sto = workdir / cons.name
+    info = workdir / "check.info"
+    lines = cons.read_text().splitlines()
+    sto.write_text("\n".join(r2r_mod._with_dump_row(lines, info)) + "\n")
+    r2r_mod.render(sto, workdir / "check.svg")
+    _, points = r2r_mod._parse_layout(info)
+    return len(r2r_mod._find_overlaps(points, 5.5))
+
+
+@requires_tools
+def test_overlap_fix_var_backbone_integration(tmp_path):
+    """The cluster_3-shaped fixture: 9 overlapping letter pairs from a 17-col
+    5' bulge — var_backbone_range straightens the bulge and clears them all."""
+    cons = tmp_path / "c3.cons.sto"
+    cons.write_text(_overlap_fixture_sto())
+    diagram = tmp_path / "c3.svg"
+    r2r_mod.render(cons, diagram)
+    before = diagram.read_bytes()
+    assert _count_overlaps(cons, tmp_path / "count") == 9  # fixture overlaps
+
+    fix = r2r_mod._fix_letter_overlaps(cons, diagram, "c3",
+                                       r2r_mod.R2RParams())
+    assert fix == "var_backbone_range"
+    assert diagram.read_bytes() != before  # diagram replaced
+
+    text = cons.read_text()
+    assert "#=GF R2R var_backbone_range Z Y" in text
+    assert "#=GC R2R_LABEL" in text
+    assert "dumpInfoFile" not in text  # no temp-render leakage
+    lines = text.splitlines()
+    si = next(i for i, l in enumerate(lines)
+              if l.startswith("#=GC SS_cons"))
+    assert lines[si + 1].startswith("#=GC R2R_LABEL")
+    assert lines[si + 2] == "#=GF R2R var_backbone_range Z Y"
+
+    assert _count_overlaps(cons, tmp_path / "verify") == 0
+
+
+@requires_tools
+def test_overlap_fix_place_explicit_fallback_integration(tmp_path):
+    """Same fixture with Fix A gated out (vbr_min_bulge_cols=20 > the 17-col
+    bulge): the place_explicit sweep from the last pre-bulge column clears the
+    overlaps instead."""
+    cons = tmp_path / "c3.cons.sto"
+    cons.write_text(_overlap_fixture_sto())
+    diagram = tmp_path / "c3.svg"
+    r2r_mod.render(cons, diagram)
+    params = r2r_mod.R2RParams(vbr_min_bulge_cols=20)
+    fix = r2r_mod._fix_letter_overlaps(cons, diagram, "c3", params)
+    assert fix == "place_explicit"
+    assert "#=GF R2R place_explicit Y X 0 0 0 0 -14 0" in cons.read_text()
+    assert _count_overlaps(cons, tmp_path / "verify") == 0
+
+
+@requires_tools
+def test_overlap_fix_clean_diagram_untouched(tmp_path):
+    """A diagram without overlaps: the fix call is a no-op — None, the
+    diagram byte-identical, the consensus untouched."""
+    clean = (
+        "# STOCKHOLM 1.0\n"
+        "#=GC SS_cons            ..(((......)))..\n"
+        "#=GC cov_SS_cons        ................\n"
+        "#=GC conss              0000000000000000\n"
+        "#=GC cons               AAGGGCAUAUUCCCAA\n"
+        "s1                      AAGGGCAUAUUCCCAA\n"
+        "//\n"
+    )
+    cons = tmp_path / "clean.cons.sto"
+    cons.write_text(clean)
+    diagram = tmp_path / "clean.svg"
+    r2r_mod.render(cons, diagram)
+    before = diagram.read_bytes()
+    fix = r2r_mod._fix_letter_overlaps(cons, diagram, "clean",
+                                       r2r_mod.R2RParams())
+    assert fix is None
+    assert diagram.read_bytes() == before
+    assert cons.read_text() == clean
 
 
 # ------------------------------------------------------ r2r-only demo tier

@@ -841,4 +841,35 @@ clipping or overlap. Tests parametrised over both legacy families (full suite
 **264 passing**); the 8 MqsRNA diagrams and the sheet were regenerated through
 the resume path (714 stack references, zero legacy). Released as v1.5.1.
 
+### 2026-12-17 (sessions 12–13) — R2R overlap repair (v1.6.0); network relatedness upgrade (v1.7.0)
+
+**Session-12 fix (R2R letter-overlap repair, v1.6.0):** MqsRNA cluster_3 drew
+its 17-nt 5' bulge as a ~286-degree circle crossing the 5' tail, leaving 9
+letter pairs closer than 5.5 pt. The r2r stage now inspects the layout r2r
+itself reports (SetDrawingParam dumpInfoFile, inch coordinates, 'n'
+placeholders excluded), attributes residual overlaps to the one-sided bulge
+holding the most overlapping endpoints (symmetric loops and bracket-containing
+multiloop regions rejected), straightens it with var_backbone_range and — if
+overlaps remain — retries break-pair; never raises. 21 new tests (suite 285).
+
+**Session-13 feature (network relatedness + Cytoscape CSV, v1.7.0):** the
+only cluster–cluster signal, candidate_link, is structurally dead on
+merged-cluster data (both hard-partition columns are cluster-consistent by
+construction) — MqsRNA's graph showed zero relatedness. build_network now
+adds two real signals: hybrid_link (fragments whose soft hits span candidate
+CMs of two final clusters; weight = shared fragments, source_only_weight =
+hit by both source CMs; graph members get hybrid/hybrid_clusters flags) and
+overlap_link (candidate pairs with symmetric hit overlap >= 0.5, an API-only
+knob; weight/max_frac/source_max_frac). The candidate->cluster map comes
+from hard.merged cols 4/5, extended via final_overlap.map merge groups;
+missing soft/matrix inputs warn and skip just that signal. Cytoscape
+importers don't read GraphML, so the stage also writes network_edges.csv +
+network_nodes.csv (resume back-fills from the stored GraphML; the marker
+carries hybrid_fragments). MqsRNA re-run: hybrid 1-7 (31), 2-8 (53), 2-5
+(5), 5-8 (1); overlap links on the same four pairs (max_frac 1.0); 90 hybrid
+fragments, 47 flagged in the graph. 9 new tests (suite 294). README: network
+section rewritten around the three edge types + the CSV import recipe; the
+summary/captions/fonts sections condensed under "Minor additions and
+tweaks".
+
 

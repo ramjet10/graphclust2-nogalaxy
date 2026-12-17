@@ -13,7 +13,7 @@ The pipeline wraps the same mature binaries as the original Galaxy workflows
 features: **per-final-cluster R2R consensus diagrams** — every cluster the
 pipeline finds is rendered as an [R2R](https://www.jotset.de/r2r/)
 consensus-structure diagram of its complete member set — and an
-**RNA/cluster relatedness network** exported as GraphML for visualisation in
+**RNA/cluster relatedness network** exported as GraphML and CSV tables for
 [Cytoscape](https://cytoscape.org/) (see below).
 
 ```
@@ -69,7 +69,7 @@ Options:
                           (default: off; SVG output only)
   --network / --no-network
                           Produce the RNA/cluster relatedness network
-                          (default: on)
+                          (GraphML + Cytoscape CSV tables; default: on)
   --summary / --no-summary
                           One-page A4 sheet combining all cluster diagrams
                           with a single shared legend (default: on)
@@ -171,7 +171,7 @@ An interrupted run can simply be re-invoked; partially written outputs (e.g.
 | `INFERNAL/<round>.<i>/` | CM, calibration, cmsearch tblout |
 | `COLLECT/<round>/` | final partitions, per-cluster FASTAs, `RESULTS.zip`, `evaluation.txt` |
 | `r2r/` | one consensus diagram per final cluster |
-| `network/` | `network.graphml` + `network.stats.txt` — the relatedness network |
+| `network/` | `network.graphml` + `network_edges.csv` / `network_nodes.csv` (Cytoscape) + `network.stats.txt` |
 
 The final cluster assignments live in
 `COLLECT/<round>/RESULTS/partitions/final_partition.hard.merged`
@@ -208,44 +208,62 @@ re-styled wholesale in a vector editor.
 ## Relatedness network (new feature)
 
 After the final round the pipeline builds an RNA–cluster relatedness network
-and exports it as **GraphML** (`network/network.graphml`, plus a
-`network.stats.txt` summary), ready for [Cytoscape](https://cytoscape.org/)
-or any other GraphML-aware tool. The graph is a `networkx.MultiGraph`:
+and exports it into `network/`:
+
+* `network.graphml` — the graph for GraphML-aware tools (Gephi, yEd,
+  networkx);
+* `network_edges.csv` + `network_nodes.csv` — flat tables for
+  [Cytoscape](https://cytoscape.org/), whose importers read
+  `.csv/.txt/.tsv/.cx2/.sif` — not GraphML;
+* `network.stats.txt` — node/edge counts and a per-cluster summary.
+
+The graph is a `networkx.MultiGraph`:
 
 * **RNA nodes** — one per clustered *fragment* (the unit the pipeline
   clusters, key `SEQ<idx>#<start>#<end>#<strand>`), carrying the source
   sequence's attributes (`orig_id`, `orig_header`, `start`, `end`, `strand`,
   `seq_len`) so fragments can be grouped/labelled by their original sequence.
+  Fragments the soft partition shows to be hybrids — hit by candidate CMs of
+  more than one final cluster — additionally carry `hybrid` /
+  `hybrid_clusters`.
 * **Cluster nodes** — one per final cluster, with `n_members`, the
   `source_candidate` (the candidate contributing most hits — the same pick
   the R2R stage uses), all `merged_candidates`, and the R2R diagram path
   (`r2r_svg`) when diagrams were produced.
 * **Membership edges** (RNA ↔ cluster) — with the cmsearch evidence
   (`bitscore`, `evalue`) and the originating `candidate`.
-* **Cluster–cluster edges** — one per candidate cluster whose hits were
-  split across several final clusters by the overlap merge, carrying the
-  `candidate` key and `weight = min(hit counts of the two clusters)` — the
-  cluster-level relatedness signal.
+* **Cluster–cluster relatedness edges** — three flavours:
+  * `candidate_link` — a candidate whose hits the overlap merge split across
+    several final clusters (`weight = min(hit counts)`);
+  * `hybrid_link` — fragments whose soft hits include candidates of both
+    clusters (`weight` = shared fragments, `source_only_weight` = the subset
+    hit by both clusters' source CMs);
+  * `overlap_link` — candidate CM pairs in the two clusters whose
+    hit-overlap fraction reaches 0.5 (`weight` = qualifying pairs, plus
+    `max_frac` and `source_max_frac`).
 
-Numeric attributes are written with typed GraphML keys, so Cytoscape can use
-them directly for styling.
+Numeric attributes are written with typed GraphML keys, so GraphML-aware
+tools can use them directly for styling.
 
 ### Visualising in Cytoscape
 
-1. **File → Import → Import from File…** → `network/network.graphml`
-   (network: *undirected*, data imported as *graph* attributes).
-2. Suggested styling (Style panel):
-   * *Node Fill Color* — continuous mapping on `node_type` to separate RNA
-     (e.g. light blue) from cluster (e.g. orange) nodes; or map `n_members`
-     for a size gradient on cluster nodes.
-   * *Node Label* — `fragment_key` for RNA nodes, `label` for clusters.
+1. **File → Import → Import from File…** → `network/network_edges.csv`
+   (network: *undirected*). The wizard recognises `source`/`target` as the
+   interaction columns and offers the rest (`edge_type`, `weight`,
+   `candidate`, `bitscore`, `evalue`, …) as edge attributes.
+2. `network/network_nodes.csv` is the node table — its `id` column carries
+   the same identifiers as the network's nodes; import it as a table to
+   bring the RNA-node attributes (origins, hybrid flags) into the session.
+3. Suggested styling (Style panel):
+   * *Node Fill Color* — split by `node_type` (RNA light blue, cluster
+     orange), or map `n_members` for a size gradient on cluster nodes;
+     hybrids carry `hybrid` / `hybrid_clusters`.
    * *Edge Stroke Color / Width* — split by `edge_type`: membership edges
-     thin grey, `candidate_link` edges coloured by `candidate` and weighted
-     by `weight` (Width → continuous mapping on `weight`).
-3. A common first view: **Layout → Preferred Layout** (force-directed) or
-   the *NetworkAnalyzer* bundled layout, then filter membership edges out
-   (Edge Filter on `edge_type == "candidate_link"`) to see the cluster-level
-   relatedness alone.
+     thin grey, the relatedness edges coloured per type and weighted by
+     `weight`.
+4. A common first view: a force-directed layout, then filter membership
+   edges out (Edge Filter on `edge_type != "membership"`) to see the
+   cluster-level relatedness alone.
 
 ## Summary sheet (new feature)
 

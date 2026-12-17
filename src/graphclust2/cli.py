@@ -59,8 +59,8 @@ def main() -> None:
 @click.option("--network/--no-network", "network", default=True,
               show_default=True,
               help="Produce the RNA/cluster relatedness network "
-                   "(OUTDIR/network/network.graphml, importable into "
-                   "Cytoscape).")
+                   "(OUTDIR/network/: GraphML + Cytoscape-friendly edge and "
+                   "node CSV tables + stats).")
 @click.option("--summary/--no-summary", "summary", default=True,
               show_default=True,
               help="Combine all R2R cluster diagrams into one A4-portrait "

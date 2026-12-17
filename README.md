@@ -172,6 +172,7 @@ An interrupted run can simply be re-invoked; partially written outputs (e.g.
 | `COLLECT/<round>/` | final partitions, per-cluster FASTAs, `RESULTS.zip`, `evaluation.txt` |
 | `r2r/` | one consensus diagram per final cluster |
 | `network/` | `network.graphml` + `network_edges.csv` / `network_nodes.csv` (Cytoscape) + `network.stats.txt` |
+| `summary/` | one-page A4 sheet combining all cluster diagrams |
 
 The final cluster assignments live in
 `COLLECT/<round>/RESULTS/partitions/final_partition.hard.merged`
@@ -265,57 +266,41 @@ tools can use them directly for styling.
    edges out (Edge Filter on `edge_type != "membership"`) to see the
    cluster-level relatedness alone.
 
-## Summary sheet (new feature)
+## Minor additions and tweaks
 
-As the pipeline's final step it combines every final cluster's R2R diagram
-into a single **A4-portrait** sheet (`summary/summary.svg`, default on,
-`--no-summary` to disable). The sheet carries the run title, all structures
-fit-scaled into a grid (never upscaled, so small structures keep r2r's native
-letter size), full-width rows for long linear structures, and **one shared
-colour legend** at the bottom — the very block `--r2r-legend` appends to the
-individual diagrams, so the sheet explains them exactly. The result is a
-self-contained, pure-ASCII SVG: every structure is an inline `<g>` group with
-namespaced element ids (no duplicate ids, no external references), so it
-opens in any vector editor for further rearranging or printing.
+Three smaller output additions on top of the core pipeline:
 
-## Stats captions
+### Summary sheet (`summary/summary.svg`)
 
-Default on (`--no-captions` to disable), the pipeline annotates every cluster
-diagram with a small caption block directly under its title, so each diagram
-says what the cluster is and how confident the displayed model is:
+One A4-portrait sheet combining every final cluster's R2R diagram with a
+single shared colour legend — the same block `--r2r-legend` appends to the
+individual diagrams. Structures are fit-scaled into a grid (never upscaled,
+so small ones keep r2r's native letter size); long linear structures get
+full-width rows. The sheet is a self-contained pure-ASCII SVG (inline
+groups with namespaced ids, no external references), so it opens in any
+vector editor. Default on; `--no-summary` disables it.
 
-* **members / models** — from `cluster.final.stats` (SEQS / MODELS);
-* **median cmsearch bitscore + worst evalue** — the model-to-member evidence
-  (the `#=GS … SCORE/EVALUE` lines of the consensus Stockholm file);
-* **mean member MFE per nt** — joined from the preprocessing fold output
-  (`GSPAN/data.fasta.fold`) by fragment key;
-* **% conserved / % covariation columns** — from the `#=GC conss` /
-  `#=GC cov_SS_cons` annotations of the consensus alignment.
+### Stats captions
 
-Everything is parsed from files already on disk — no extra tool runs. The
-caption is its own `<g id="graphclust2-caption">` group; the r2r structure
-(and the legend, when present) is wrapped in a `<g id="graphclust2-shift">`
-translate group below it and the canvas grows downward, so the structure
-markup stays byte-identical. The summary sheet inherits the captions through
-the embedded bodies.
+Each diagram title gets a caption block with the cluster's key numbers:
+members/models (`cluster.final.stats`), median cmsearch bitscore + worst
+evalue (consensus Stockholm `#=GS` lines), mean member MFE per nt (joined
+from `GSPAN/data.fasta.fold` by fragment key), and % conserved / %
+covariation columns (alignment `#=GC` annotations). Everything is parsed
+from files already on disk; the caption is its own `<g>` group, so the r2r
+structure markup stays byte-identical, and the summary sheet inherits the
+captions. Default on; `--no-captions` disables it.
 
-## Portable fonts
+### Portable fonts
 
-No single family is installed by default on *both* Windows and Linux (DejaVu
-is Linux-only, Arial/Segoe are Windows-only), so the pipeline names a stack:
-**`Arial, Liberation Sans, sans-serif`**. Arial is native on Windows and
-macOS (and on Linux systems carrying the Microsoft core fonts); Liberation
-Sans is its metric-compatible clone, preinstalled on essentially every Linux
-distribution and aliased by fontconfig (`Arial` -> Liberation Sans); the
-generic family is the last resort. The first two are metric-identical, so
-layout and the width estimates hold on every platform, and the stack also
-covers vector editors whose font resolvers match installed families exactly
-without consulting fontconfig. This replaces the Bitstream Vera Sans r2r
-hardcodes into the structures (and, for one release, DejaVu Sans), neither of
-which is installed on Windows — those SVGs fell back to an unintended font
-there. r2r positions each glyph at absolute coordinates, so the swap touches
-no geometry — only the `font-family` attribute (legacy references are
-retargeted in place, idempotently).
+r2r hardcodes Bitstream Vera Sans, which Windows lacks (v1.5.0's DejaVu
+Sans replacement was Windows-only too). Since no single family ships on
+both OSes, all pipeline-written text names the metric-compatible stack
+`Arial, Liberation Sans, sans-serif` — Arial for Windows/macOS, Liberation
+Sans as its metric-identical Linux clone (preinstalled and
+fontconfig-aliased), generic family as last resort. r2r positions glyphs at
+absolute coordinates, so only the `font-family` attribute changes; no
+geometry is affected.
 
 ## Development
 

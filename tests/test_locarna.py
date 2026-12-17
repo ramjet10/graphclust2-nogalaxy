@@ -110,6 +110,21 @@ def test_parser_internal_node_label():
     assert childs == ["1", "2", "3", "4"]
 
 
+def test_parser_single_leaf_tree():
+    # a 1-sequence candidate cluster yields a bare single-leaf tree ("822:0");
+    # perl's $last[$#last] is undef there and the autovivified dummy parent is
+    # never queried — the port must not raise IndexError, the leaf simply stays
+    # unattached and no maximal subtree is found
+    tree = newick_tree_to_postorder2("822:0")
+    assert len(tree) == 1
+    node = tree[0]
+    assert node.leaf and node.name == "822"
+    childs, nodes = get_node_leafs(tree, 0)
+    assert childs == ["822"]
+    assert nodes == [0]
+    assert get_subtrees(tree, MIN_SEQS, MAX_SEQS) == {}
+
+
 def test_parser_unbalanced_raises():
     with pytest.raises(ValueError, match="Parse error"):
         newick_tree_to_postorder2("()))")

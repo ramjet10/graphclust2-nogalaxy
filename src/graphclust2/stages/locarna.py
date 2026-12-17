@@ -219,10 +219,15 @@ def newick_tree_to_postorder2(tree_str: str) -> dict[int, TreeNode]:
             if token:
                 pre_id += 1
                 nodes[pre_id] = TreeNode(leaf=True, name=token, branch=length)
-                parent = nodes[last[-1]]
-                parent.childs.append(pre_id)
-                parent.names.append(token)
-                parent.nleafs += 1
+                # perl: $last[$#last] is undef for a bare single-leaf tree
+                # (a 1-sequence candidate cluster); $tree{undef} autovivifies
+                # a dummy "" parent that no caller ever queries, so the leaf
+                # simply stays unattached — reproduce by skipping the attach
+                if last:
+                    parent = nodes[last[-1]]
+                    parent.childs.append(pre_id)
+                    parent.names.append(token)
+                    parent.nleafs += 1
 
             i += len(t)  # perl: for-loop $i++ plus (length $t) - 1
 
